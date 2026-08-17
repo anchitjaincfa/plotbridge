@@ -90,7 +90,7 @@ export default function Workbench({ scenarios }: { scenarios: readonly DemoScena
         {tab === "evidence" && <div className="ledger">
           {scenario.evidence.map((item) => <article className="row" key={item.title + item.observedAt}><div><b>{item.title}</b><p>{item.source}</p></div><Pill state={item.state}>{item.confidence}</Pill><time>{item.observedAt}</time></article>)}
         </div>}
-        {tab === "controls" && <div ref={controlPanelRef} id="control-panel" tabIndex={-1} className="guard">
+        {tab === "controls" && <div ref={controlPanelRef} id="control-panel" tabIndex={-1} aria-label="Guard matrix" className="guard">
           <div><b>Researcher</b><p>Proposes sourced observations and criteria; cannot approve the same amendment.</p></div>
           <div><b>Independent reviewer</b><p>Records a named approval and rationale for post-outreach criteria changes.</p></div>
           <div><b>Qualification engine</b><p>Evaluates legal, aggregate access, and demand gates against a fixed reference date.</p></div>
