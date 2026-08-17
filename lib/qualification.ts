@@ -43,7 +43,7 @@ export async function hashObject(value: unknown): Promise<string> {
   return `sha256-${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
-function dateDeltaDays(date: string, referenceDate: string): number {
+function dateDeltaDays(date: string, referenceDate: QualificationPolicy["referenceDate"]): number {
   const at = Date.parse(`${date}T00:00:00.000Z`);
   const reference = Date.parse(`${referenceDate}T00:00:00.000Z`);
   return Number.isFinite(at) && Number.isFinite(reference) ? Math.floor((reference - at) / DAY_MS) : Number.NEGATIVE_INFINITY;
@@ -66,7 +66,7 @@ export function hasIndependentAttestation(record: EvidenceRecord): boolean {
 
 function confidenceRank(band: ConfidenceBand): number { return { insufficient: 0, low: 1, medium: 2, high: 3 }[band]; }
 function bandFor(score: number): ConfidenceBand { return score >= 80 ? "high" : score >= 60 ? "medium" : score >= 35 ? "low" : "insufficient"; }
-function current(record: EvidenceRecord, policy: QualificationPolicy, referenceDate: string): boolean { return evidenceTemporalState(record, policy, referenceDate) === "current"; }
+function current(record: EvidenceRecord, policy: QualificationPolicy, referenceDate: QualificationPolicy["referenceDate"]): boolean { return evidenceTemporalState(record, policy, referenceDate) === "current"; }
 function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
 
 /** Future-dated evidence receives zero recency credit and cannot be current support. */
@@ -105,18 +105,18 @@ export function selectEvidenceByConfidenceThenRecency(records: readonly Evidence
   })[0];
 }
 
-function highestBand(records: readonly EvidenceRecord[], policy: QualificationPolicy, referenceDate: string): ConfidenceBand {
+function highestBand(records: readonly EvidenceRecord[], policy: QualificationPolicy, referenceDate: QualificationPolicy["referenceDate"]): ConfidenceBand {
   return records.reduce<ConfidenceBand>((best, record) => {
     const band = computeEvidenceConfidence(record, policy, referenceDate).band;
     return confidenceRank(band) > confidenceRank(best) ? band : best;
   }, "insufficient");
 }
 
-function gate(input: Omit<GateResult, "policyVersionId" | "referenceDate"> & { policy: QualificationPolicy; referenceDate: string }): GateResult {
+function gate(input: Omit<GateResult, "policyVersionId" | "referenceDate"> & { policy: QualificationPolicy; referenceDate: QualificationPolicy["referenceDate"] }): GateResult {
   return { ...input, policyVersionId: input.policy.id, referenceDate: input.referenceDate };
 }
 
-function legalSupportIsValid(record: EvidenceRecord, policy: QualificationPolicy, referenceDate: string): boolean {
+function legalSupportIsValid(record: EvidenceRecord, policy: QualificationPolicy, referenceDate: QualificationPolicy["referenceDate"]): boolean {
   return current(record, policy, referenceDate) &&
     record.verification === "verified" &&
     hasIndependentAttestation(record) &&
@@ -151,7 +151,7 @@ export async function hashPolicyVersion(input: Omit<QualificationPolicyVersion, 
   return hashObject({ version: input.version, thresholds: input.thresholds, referenceDate: input.referenceDate, effectiveAt: input.effectiveAt, parentId: input.parentId ?? null });
 }
 
-export async function createInitialPolicy(input: { thresholds: QualificationThresholds; referenceDate: string; effectiveAt: string }): Promise<QualificationPolicyVersion> {
+export async function createInitialPolicy(input: { thresholds: QualificationThresholds; referenceDate: QualificationPolicy["referenceDate"]; effectiveAt: string }): Promise<QualificationPolicyVersion> {
   const draft = { version: 1, thresholds: input.thresholds, referenceDate: input.referenceDate, effectiveAt: input.effectiveAt } as Omit<QualificationPolicyVersion, "id" | "immutableHash">;
   const immutableHash = await hashPolicyVersion(draft);
   return { ...draft, id: `policy-${immutableHash}` as PolicyVersionId, immutableHash };
@@ -165,7 +165,7 @@ export function policyChangeRequiresApproval(input: { roster: Roster; outreachAt
 export async function createPolicyAmendment(input: {
   previous: QualificationPolicyVersion;
   thresholds: QualificationThresholds;
-  referenceDate: string;
+  referenceDate: QualificationPolicy["referenceDate"];
   effectiveAt: string;
   reason: string;
   requesterId: string;
@@ -237,7 +237,7 @@ export interface CountyInventoryAssessment {
 function sensitivity(share: number): UnknownSensitivityBand { return share === 0 ? "none" : share <= 0.1 ? "low" : share <= 0.25 ? "moderate" : share <= 0.5 ? "high" : "critical"; }
 
 /** Collects inventory only from the locked county commitment and rejects cross-county access records. */
-export async function assessCountyInventory(input: { roster: Roster; scope: CountyRosterScopeVersion; expectedCountyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<CountyInventoryAssessment> {
+export async function assessCountyInventory(input: { roster: Roster; scope: CountyRosterScopeVersion; expectedCountyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: QualificationPolicy["referenceDate"] }): Promise<CountyInventoryAssessment> {
   const referenceDate = input.referenceDate ?? input.policy.referenceDate;
   const bindingError = await verifyRosterBinding({ roster: input.roster, scope: input.scope, expectedCountyId: input.expectedCountyId });
   if (bindingError) return { selectedEvidenceIds: [], reasonCodes: [bindingError], totalReportedUnits: 0, confirmedPermittedUnits: 0, unknownInventoryUnits: 0, unknownInventoryShare: 1, unknownSensitivity: "critical", supplyByCemetery: new Map(), confidence: "insufficient" };
@@ -253,13 +253,14 @@ export async function assessCountyInventory(input: { roster: Roster; scope: Coun
     const countyAccess = allAccess.filter((record) => record.countyId === input.expectedCountyId);
     if (countyAccess.some((record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0 || record.facts.accessDisposition === "contradicted")) reasonCodes.push("ACCESS_CONTRADICTION");
     const chosen = selectEvidenceByConfidenceThenRecency(countyAccess.filter((record) => current(record, input.policy, referenceDate)), input.policy, referenceDate);
-    if (!chosen || chosen.facts.inventory?.reportedUnits === null || chosen.facts.inventory?.confirmedUnits === null) {
+    if (!chosen || !chosen.facts.inventory || chosen.facts.inventory.reportedUnits === null || chosen.facts.inventory.confirmedUnits === null) {
       reasonCodes.push("ACCESS_INVENTORY_MISSING");
       continue;
     }
     selected.push(chosen);
-    const reported = chosen.facts.inventory.reportedUnits;
-    const confirmed = Math.min(reported, Math.max(0, chosen.facts.inventory.confirmedUnits));
+    const inventory = chosen.facts.inventory;
+    const reported = inventory.reportedUnits;
+    const confirmed = Math.min(reported, Math.max(0, inventory.confirmedUnits));
     totalReportedUnits += reported;
     if (chosen.facts.accessDisposition !== "prohibited") {
       confirmedPermittedUnits += confirmed;
@@ -272,7 +273,7 @@ export async function assessCountyInventory(input: { roster: Roster; scope: Coun
   return { selectedEvidenceIds: selected.map((record) => record.id), reasonCodes: unique(reasonCodes), totalReportedUnits, confirmedPermittedUnits, unknownInventoryUnits, unknownInventoryShare, unknownSensitivity: sensitivity(unknownInventoryShare), supplyByCemetery, confidence: highestBand(selected, input.policy, referenceDate) };
 }
 
-export async function evaluateAccessGate(input: { roster: Roster; scope: CountyRosterScopeVersion; countyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<GateResult> {
+export async function evaluateAccessGate(input: { roster: Roster; scope: CountyRosterScopeVersion; countyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: QualificationPolicy["referenceDate"] }): Promise<GateResult> {
   const referenceDate = input.referenceDate ?? input.policy.referenceDate;
   const assessment = await assessCountyInventory({ roster: input.roster, scope: input.scope, expectedCountyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate });
   const codes = [...assessment.reasonCodes];
@@ -291,7 +292,7 @@ export async function evaluateAccessGate(input: { roster: Roster; scope: CountyR
 }
 
 /** Demand is county-level and requires locked-roster supply diversity, not a single cemetery signal. */
-export async function evaluateDemandGate(input: { roster: Roster; scope: CountyRosterScopeVersion; countyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<GateResult> {
+export async function evaluateDemandGate(input: { roster: Roster; scope: CountyRosterScopeVersion; countyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: QualificationPolicy["referenceDate"] }): Promise<GateResult> {
   const referenceDate = input.referenceDate ?? input.policy.referenceDate;
   const assessment = await assessCountyInventory({ roster: input.roster, scope: input.scope, expectedCountyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate });
   const demandRecords = input.evidence.filter((record) => record.subject === "demand" && record.countyId === input.countyId);
@@ -310,7 +311,7 @@ export async function evaluateDemandGate(input: { roster: Roster; scope: CountyR
   });
 }
 
-export async function evaluateQualificationGates(input: { countyId: CountyId; roster: Roster; scope: CountyRosterScopeVersion; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<readonly GateResult[]> {
+export async function evaluateQualificationGates(input: { countyId: CountyId; roster: Roster; scope: CountyRosterScopeVersion; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: QualificationPolicy["referenceDate"] }): Promise<readonly GateResult[]> {
   const referenceDate = input.referenceDate ?? input.policy.referenceDate;
   const [access, demand] = await Promise.all([
     evaluateAccessGate({ roster: input.roster, scope: input.scope, countyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate }),
@@ -331,7 +332,7 @@ export function blockersForGates(gates: readonly GateResult[], createdAt: CaseBl
 }
 
 /** Reference-date re-evaluation preserves stage and produces deterministic expiry blockers. */
-export async function evaluateCaseAtReferenceDate(input: { caseRecord: TransferCase; roster: Roster; scope: CountyRosterScopeVersion; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate: string }): Promise<TemporalCaseEvaluation> {
+export async function evaluateCaseAtReferenceDate(input: { caseRecord: TransferCase; roster: Roster; scope: CountyRosterScopeVersion; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate: QualificationPolicy["referenceDate"] }): Promise<TemporalCaseEvaluation> {
   const gateResults = await evaluateQualificationGates({ countyId: input.caseRecord.countyId, roster: input.roster, scope: input.scope, evidence: input.evidence, policy: input.policy, referenceDate: input.referenceDate });
   return { stage: input.caseRecord.stage, verdict: computeCountyVerdict(gateResults), gateResults, blockers: blockersForGates(gateResults, input.referenceDate as CaseBlocker["createdAt"]), referenceDate: input.referenceDate as TemporalCaseEvaluation["referenceDate"] };
 }
