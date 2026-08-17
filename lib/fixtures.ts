@@ -127,7 +127,6 @@ export async function buildDemoFixtures(): Promise<DemoFixtureSet> {
   ]);
   const rosters = await Promise.all(scopeVersions.map(async (scope) => lockRosterForOutreach(await deriveRoster({ countyId: scope.countyId, scope, generatedAt: DEMO_DATE, registryEntries: required(entriesByCounty.get(scope.countyId), scope.countyId) }), DEMO_DATE)));
   const rosterFor = (county: CountyId) => required(rosters.find((item) => item.countyId === county), county);
-  const scopeFor = (county: CountyId) => required(scopeVersions.find((item) => item.countyId === county), county);
   const criteriaFor = (id: TransferCaseId) => required(criteriaVersions.find((item) => item.caseId === id), id);
   // Cases persist only durable workflow state. Every caller derives gates from the current commitment, policy, evidence, and reference date.
   const cases: readonly TransferCase[] = CASES.map((item) => ({
