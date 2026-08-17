@@ -69,6 +69,30 @@ function bandFor(score: number): ConfidenceBand { return score >= 80 ? "high" : 
 function current(record: EvidenceRecord, policy: QualificationPolicy, referenceDate: QualificationPolicy["referenceDate"]): boolean { return evidenceTemporalState(record, policy, referenceDate) === "current"; }
 function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
 
+const HARD_BLOCK_REASON_CODES = new Set<ReasonCode>([
+  "LEGAL_REQUIRED_NOT_HELD",
+  "LEGAL_MISSING_ATTESTATION",
+  "LEGAL_MISSING_LOCATOR",
+  "LEGAL_MISSING_WRITTEN_BASIS",
+  "LEGAL_CONTRADICTION",
+  "LEGAL_STALE_OR_MISSING",
+  "ROSTER_UNLOCKED",
+  "ROSTER_BINDING_MISMATCH",
+  "ROSTER_SCOPE_MISMATCH",
+  "ROSTER_CROSS_COUNTY_ENTRY",
+  "ACCESS_CROSS_COUNTY_EVIDENCE",
+  "ACCESS_CONTRADICTION",
+  "DEMAND_CONTRADICTION",
+  "EVIDENCE_FUTURE_DATED",
+  "EVIDENCE_STALE",
+]);
+
+/** Unknown or threshold-gap evidence is actionable research, never silently a pass. */
+function statusForReasons(reasonCodes: readonly ReasonCode[]): "pass" | "watch" | "block" {
+  if (reasonCodes.length === 0) return "pass";
+  return reasonCodes.some((code) => HARD_BLOCK_REASON_CODES.has(code)) ? "block" : "watch";
+}
+
 /** Future-dated evidence receives zero recency credit and cannot be current support. */
 export function computeEvidenceConfidence(record: EvidenceRecord, policy: QualificationPolicy, referenceDate = policy.referenceDate): EvidenceConfidence {
   if (record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0) {
@@ -254,6 +278,7 @@ export async function assessCountyInventory(input: { roster: Roster; scope: Coun
     if (countyAccess.some((record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0 || record.facts.accessDisposition === "contradicted")) reasonCodes.push("ACCESS_CONTRADICTION");
     const chosen = selectEvidenceByConfidenceThenRecency(countyAccess.filter((record) => current(record, input.policy, referenceDate)), input.policy, referenceDate);
     if (!chosen) {
+      if (countyAccess.some((record) => evidenceTemporalState(record, input.policy, referenceDate) === "stale")) reasonCodes.push("EVIDENCE_STALE");
       reasonCodes.push("ACCESS_INVENTORY_MISSING");
       continue;
     }
@@ -290,9 +315,10 @@ export async function evaluateAccessGate(input: { roster: Roster; scope: CountyR
   if (assessment.unknownInventoryUnits > thresholds.maximumUnknownInventoryUnits) codes.push("ACCESS_UNKNOWN_UNITS_ABOVE_BOUND");
   if (assessment.unknownInventoryShare > thresholds.maximumUnknownInventoryShare) codes.push("ACCESS_UNKNOWN_SHARE_ABOVE_BOUND");
   const finalCodes = unique(codes);
+  const status = statusForReasons(finalCodes);
   return gate({
-    gate: "access", status: finalCodes.length === 0 ? "pass" : "block", policy: input.policy, referenceDate, confidence: assessment.confidence, evidenceIds: assessment.selectedEvidenceIds, reasonCodes: finalCodes,
-    reasons: finalCodes.length === 0 ? ["Committed county roster passes inventory-weighted access thresholds."] : ["Committed county access is blocked by: " + finalCodes.join(", ") + "."],
+    gate: "access", status, policy: input.policy, referenceDate, confidence: assessment.confidence, evidenceIds: assessment.selectedEvidenceIds, reasonCodes: finalCodes,
+    reasons: status === "pass" ? ["Committed county roster passes inventory-weighted access thresholds."] : [`Committed county access ${status === "watch" ? "needs research for" : "is blocked by"}: ${finalCodes.join(", ")}.`],
     metrics: { inventoryWeightedCoverage: coverage, confirmedPermittedUnits: assessment.confirmedPermittedUnits, unknownInventoryUnits: assessment.unknownInventoryUnits, unknownInventoryShare: assessment.unknownInventoryShare, unknownSensitivity: assessment.unknownSensitivity },
   });
 }
@@ -311,9 +337,10 @@ export async function evaluateDemandGate(input: { roster: Roster; scope: CountyR
   if (assessment.confirmedPermittedUnits < input.policy.thresholds.minimumConfirmedPermittedSupply) codes.push("DEMAND_SUPPLY_BELOW_MINIMUM");
   if (maxConcentration > input.policy.thresholds.maximumCemeterySupplyConcentration) codes.push("DEMAND_CONCENTRATION_ABOVE_BOUND");
   const finalCodes = unique(codes);
+  const status = statusForReasons(finalCodes);
   return gate({
-    gate: "demand", status: finalCodes.length === 0 ? "pass" : "block", policy: input.policy, referenceDate, confidence: highestBand(signals, input.policy, referenceDate), evidenceIds: unique([...signals.map((record) => record.id), ...assessment.selectedEvidenceIds]), reasonCodes: finalCodes,
-    reasons: finalCodes.length === 0 ? ["County demand, committed supply, and concentration thresholds pass."] : ["County demand is blocked by: " + finalCodes.join(", ") + "."],
+    gate: "demand", status, policy: input.policy, referenceDate, confidence: highestBand(signals, input.policy, referenceDate), evidenceIds: unique([...signals.map((record) => record.id), ...assessment.selectedEvidenceIds]), reasonCodes: finalCodes,
+    reasons: status === "pass" ? ["County demand, committed supply, and concentration thresholds pass."] : [`County demand ${status === "watch" ? "needs research for" : "is blocked by"}: ${finalCodes.join(", ")}.`],
     metrics: { demandSignals: signals.length, confirmedPermittedSupply: assessment.confirmedPermittedUnits, maxCemeterySupplyConcentration: maxConcentration },
   });
 }
@@ -331,7 +358,7 @@ export function computeCountyVerdict(gates: readonly GateResult[]): CountyVerdic
 
 export function blockersForGates(gates: readonly GateResult[], createdAt: CaseBlocker["createdAt"]): readonly CaseBlocker[] {
   return gates.flatMap((item) => {
-    if (item.status === "pass") return [];
+    if (item.status !== "block") return [];
     const codes = item.reasonCodes;
     const kind: CaseBlocker["kind"] = item.gate === "legal" ? codes.includes("LEGAL_REQUIRED_NOT_HELD") ? "legal_disqualified" : codes.includes("LEGAL_MISSING_WRITTEN_BASIS") ? "legal_missing_written_basis" : "legal_unverified" : item.gate === "access" ? codes.includes("ACCESS_CONTRADICTION") ? "access_contradiction" : codes.some((code) => code.includes("UNKNOWN") || code === "ACCESS_INVENTORY_MISSING") ? "access_unknown" : "access_below_threshold" : "demand_insufficient";
     return [{ id: `${kind}-${item.policyVersionId}-${item.gate}`, kind, status: "open", createdAt, evidenceIds: item.evidenceIds, reasonCodes: codes }];

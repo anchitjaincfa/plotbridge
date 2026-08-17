@@ -141,7 +141,7 @@ export async function buildDemoFixtures(): Promise<DemoFixtureSet> {
 export const DEMO_SCENARIOS = {
   fullyQualified: "Flintmere: committed roster supply is diversified and all county gates pass.",
   legalConflict: "Harrowbay: required_not_held is a county legal disqualification.",
-  unknownAccess: "Cindernook: unknown inventory remains denominator-weighted and blocks access.",
+  unknownAccess: "Cindernook: denominator-weighted unknown inventory places the county under research watch.",
   dovetailExpiry: "Dovetail: an all-green baseline becomes access-blocked only after the reference date advances, while outreach stage is preserved.",
 } as const;
 export function validateDemoFixtures(): void {

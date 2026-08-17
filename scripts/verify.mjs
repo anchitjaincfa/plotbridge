@@ -86,11 +86,20 @@ if (failures.length === 0) {
     const cindernookGates = evaluations[2].gates;
     check(gate(cindernookGates, "access").reasonCodes.includes("ACCESS_UNKNOWN_UNITS_ABOVE_BOUND"), "unknown inventory must retain absolute bound");
     equal(gate(cindernookGates, "access").metrics.unknownSensitivity, "critical", "unknown sensitivity band");
+    equal(gate(cindernookGates, "access").status, "watch", "unknown-only access evidence must be research watch");
+    equal(qualification.computeCountyVerdict(cindernookGates), "researching", "unknown-only county verdict must be researching");
+    equal(gate(evaluations[1].gates, "legal").status, "block", "required_not_held remains a hard legal block");
 
     // Cross-county access cannot be silently selected for an otherwise bound roster.
     const crossCountyAccess = { ...set.evidence.find((item) => item.id === "e-holloway-access"), id: "e-holloway-cross-county", countyId: set.cases[1].countyId };
     const crossGate = await qualification.evaluateAccessGate({ roster: flintmereRoster, scope: flintmereScope, countyId: flintmereRoster.countyId, evidence: [...set.evidence, crossCountyAccess], policy: set.policy });
     check(crossGate.reasonCodes.includes("ACCESS_CROSS_COUNTY_EVIDENCE"), "cross-county access evidence rejection");
+    equal(crossGate.status, "block", "cross-county integrity fault remains a hard block");
+    const substitutionGate = await qualification.evaluateAccessGate({ roster: { ...flintmereRoster, commitmentHash: "sha256-substituted" }, scope: flintmereScope, countyId: flintmereRoster.countyId, evidence: set.evidence, policy: set.policy });
+    equal(substitutionGate.status, "block", "roster substitution remains a hard block");
+    const contradictedAccess = { ...set.evidence.find((item) => item.id === "e-holloway-access"), id: "e-holloway-contradicted", verification: "contradicted", contradictedByEvidenceIds: ["e-holloway-access"] };
+    const contradictionGate = await qualification.evaluateAccessGate({ roster: flintmereRoster, scope: flintmereScope, countyId: flintmereRoster.countyId, evidence: [...set.evidence, contradictedAccess], policy: set.policy });
+    equal(contradictionGate.status, "block", "access contradiction remains a hard block");
 
     // Verified legal requires locator, author, different attester, and a non-future date.
     const legal = set.evidence.find((item) => item.id === "e-flintmere-legal");
@@ -117,6 +126,7 @@ if (failures.length === 0) {
     equal(gate(expiryOne.gateResults, "demand").status, "pass", "Dovetail demand remains green at access expiry");
     equal(gate(expiryOne.gateResults, "access").status, "block", "Dovetail access expires into block");
     check(gate(expiryOne.gateResults, "access").reasonCodes.includes("ACCESS_INVENTORY_MISSING"), "Dovetail expiry must be an access-specific blocker");
+    check(gate(expiryOne.gateResults, "access").reasonCodes.includes("EVIDENCE_STALE"), "Dovetail stale evidence must remain a hard blocker");
 
     // User-facing files remain outside prohibited product boundaries.
     const uiFiles = [...(await collectFiles("app")), ...(await collectFiles("components"))].filter((path) => /\.(tsx|jsx|html)$/u.test(path));
