@@ -225,6 +225,17 @@ export function evaluateAccessGate(
         record.subject === "access" &&
         isCurrent(record, policy),
     );
+    const entryContradiction = records.find(
+      (record) =>
+        record.verification === "contradicted" ||
+        record.contradictedByEvidenceIds.length > 0 ||
+        record.facts.accessDisposition === "contradicted",
+    );
+    if (entryContradiction) {
+      contradiction = entryContradiction;
+      selectedIds.push(entryContradiction.id);
+      continue;
+    }
     const selected = selectEvidenceByConfidenceThenRecency(records, policy);
     if (!selected) {
       unknown += 1;
@@ -291,12 +302,24 @@ export function evaluateDemandGate(
   evidence: readonly EvidenceRecord[],
   policy: QualificationPolicy,
 ): GateResult {
-  const supporting = evidence.filter(
+  const demandRecords = evidence.filter(
+    (record) => record.cemeteryId === cemeteryId && record.subject === "demand" && isCurrent(record, policy),
+  );
+  const contradiction = demandRecords.find(
+    (record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0,
+  );
+  if (contradiction) {
+    return {
+      gate: "demand",
+      status: "block",
+      confidence: "insufficient",
+      evidenceIds: demandRecords.map((record) => record.id),
+      reasons: ["contradictory demand evidence blocks the demand gate"],
+    };
+  }
+  const supporting = demandRecords.filter(
     (record) =>
-      record.cemeteryId === cemeteryId &&
-      record.subject === "demand" &&
       (record.facts.demandSignal === "strong" || record.facts.demandSignal === "moderate") &&
-      isCurrent(record, policy) &&
       confidenceRank(computeEvidenceConfidence(record, policy).band) >= confidenceRank("medium"),
   );
   const status = supporting.length >= policy.minimumDemandSignals ? "pass" : "block";
