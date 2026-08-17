@@ -243,7 +243,7 @@ export async function buildDemoFixtures(): Promise<DemoFixtureSet> {
     Promise.all(DEMO_COUNTIES.map(createScopeVersion)),
     Promise.all([createCriteria(HOLLOWAY_CASE_ID), createCriteria(CEDAR_CASE_ID), createCriteria(NORTHGATE_CASE_ID), createCriteria(WILLOW_CASE_ID)]),
   ]);
-  const registryEntryByCounty = new Map<CountyId, readonly Roster["entries"]>([
+  const registryEntryByCounty = new Map<CountyId, Roster["entries"]>([
     [countyId("county-flintmere"), [{ cemeteryId: cemeteryId("cemetery-holloway"), registryEvidenceIds: [evidenceId("e-holloway-flintmere")] }]],
     [countyId("county-harrowbay"), [{ cemeteryId: cemeteryId("cemetery-cedar-vale"), registryEvidenceIds: [] }]],
     [countyId("county-cindernook"), [{ cemeteryId: cemeteryId("cemetery-northgate"), registryEvidenceIds: [] }]],
