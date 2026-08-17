@@ -7,80 +7,79 @@ import type {
   ConfidenceBand,
   CountyId,
   CountyRosterScopeVersion,
+  CountyVerdict,
   CriteriaVersion,
   EvidenceConfidence,
   EvidenceRecord,
   GateResult,
+  PolicyVersionId,
   QualificationPolicy,
+  QualificationPolicyVersion,
+  QualificationThresholds,
+  ReasonCode,
   Roster,
   RosterEntry,
   ScopeVersionId,
+  TemporalCaseEvaluation,
+  TransferCase,
   TransferCaseId,
+  UnknownSensitivityBand,
+  OutreachAttempt,
 } from "./domain";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Stable serialization is the sole input to all SHA-256 snapshot fingerprints. */
 export function stableSerialize(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(stableSerialize).join(",")}]`;
   const object = value as Record<string, unknown>;
-  return `{${Object.keys(object)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${stableSerialize(object[key])}`)
-    .join(",")}}`;
+  return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize(object[key])}`).join(",")}}`;
 }
 
-/**
- * A cryptographic snapshot fingerprint. Its tamper evidence depends on comparing
- * it with the value stored in an immutable commit/audit record; SHA-256 alone is
- * not a signature or access-control mechanism.
- */
+/** SHA-256 fingerprint; tamper evidence requires comparison with the committed audit value. */
 export async function hashObject(value: unknown): Promise<string> {
-  const cryptoApi = globalThis.crypto;
-  if (!cryptoApi?.subtle) throw new Error("Web Crypto SHA-256 is required for a scope lock.");
-  const bytes = new TextEncoder().encode(stableSerialize(value));
-  const digest = await cryptoApi.subtle.digest("SHA-256", bytes);
-  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `sha256-${hex}`;
+  if (!globalThis.crypto?.subtle) throw new Error("Web Crypto SHA-256 is required.");
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(stableSerialize(value)));
+  return `sha256-${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
-function daysBetween(start: string, end: string): number {
-  const startTime = Date.parse(`${start}T00:00:00.000Z`);
-  const endTime = Date.parse(`${end}T00:00:00.000Z`);
-  return Number.isFinite(startTime) && Number.isFinite(endTime)
-    ? Math.max(0, Math.floor((endTime - startTime) / DAY_MS))
-    : Number.POSITIVE_INFINITY;
+function dateDeltaDays(date: string, referenceDate: string): number {
+  const at = Date.parse(`${date}T00:00:00.000Z`);
+  const reference = Date.parse(`${referenceDate}T00:00:00.000Z`);
+  return Number.isFinite(at) && Number.isFinite(reference) ? Math.floor((reference - at) / DAY_MS) : Number.NEGATIVE_INFINITY;
 }
 
-function bandFor(score: number): ConfidenceBand {
-  if (score >= 80) return "high";
-  if (score >= 60) return "medium";
-  if (score >= 35) return "low";
-  return "insufficient";
+export function evidenceTemporalState(record: EvidenceRecord, policy: QualificationPolicy, referenceDate = policy.referenceDate): "future" | "current" | "stale" {
+  const age = dateDeltaDays(record.source.observedAt, referenceDate);
+  if (age < 0) return "future";
+  return age <= policy.thresholds.maximumEvidenceAgeDays ? "current" : "stale";
 }
 
-function confidenceRank(band: ConfidenceBand): number {
-  return { insufficient: 0, low: 1, medium: 2, high: 3 }[band];
+export function hasIndependentAttestation(record: EvidenceRecord): boolean {
+  return Boolean(
+    record.author.actorId.trim() &&
+    record.independentAttestation?.attesterId.trim() &&
+    record.independentAttestation.attesterId !== record.author.actorId &&
+    record.independentAttestation.rationale.trim(),
+  );
 }
 
-/** Confidence is calculated, never manually set on an observation. */
-export function computeEvidenceConfidence(record: EvidenceRecord, policy: QualificationPolicy): EvidenceConfidence {
+function confidenceRank(band: ConfidenceBand): number { return { insufficient: 0, low: 1, medium: 2, high: 3 }[band]; }
+function bandFor(score: number): ConfidenceBand { return score >= 80 ? "high" : score >= 60 ? "medium" : score >= 35 ? "low" : "insufficient"; }
+function current(record: EvidenceRecord, policy: QualificationPolicy, referenceDate: string): boolean { return evidenceTemporalState(record, policy, referenceDate) === "current"; }
+function unique<T>(values: readonly T[]): T[] { return [...new Set(values)]; }
+
+/** Future-dated evidence receives zero recency credit and cannot be current support. */
+export function computeEvidenceConfidence(record: EvidenceRecord, policy: QualificationPolicy, referenceDate = policy.referenceDate): EvidenceConfidence {
   if (record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0) {
-    return {
-      score: 0,
-      band: "insufficient",
-      reasons: ["contradicted evidence cannot support a qualification gate"],
-    };
+    return { score: 0, band: "insufficient", reasons: ["contradicted evidence cannot support a qualification gate"] };
   }
-  const sourceScore = { official_record: 30, cemetery_material: 24, public_notice: 20, other: 10 }[
-    record.source.sourceClass
-  ];
-  const verificationScore = { verified: 35, corroborated: 27, unverified: 8, contradicted: 0 }[
-    record.verification
-  ];
-  const age = daysBetween(record.source.observedAt, policy.referenceDate);
-  const recencyScore = age <= 30 ? 25 : age <= 90 ? 18 : age <= policy.maximumEvidenceAgeDays ? 9 : 0;
+  const temporal = evidenceTemporalState(record, policy, referenceDate);
+  const sourceScore = { official_record: 30, cemetery_material: 24, public_notice: 20, other: 10 }[record.source.sourceClass];
+  const verified = record.verification === "verified" && hasIndependentAttestation(record);
+  const verificationScore = record.verification === "verified" ? (verified ? 35 : 8) : record.verification === "corroborated" ? 27 : 8;
+  const age = dateDeltaDays(record.source.observedAt, referenceDate);
+  const recencyScore = temporal === "future" || temporal === "stale" ? 0 : age <= 30 ? 25 : age <= 90 ? 18 : 9;
   const corroborationScore = Math.min(10, record.corroboratingEvidenceIds.length * 5);
   const score = Math.min(100, sourceScore + verificationScore + recencyScore + corroborationScore);
   return {
@@ -88,413 +87,261 @@ export function computeEvidenceConfidence(record: EvidenceRecord, policy: Qualif
     band: bandFor(score),
     reasons: [
       `${record.source.sourceClass.replaceAll("_", " ")} source`,
-      record.verification,
-      age <= policy.maximumEvidenceAgeDays ? `${age} days old` : "stale observation",
+      temporal === "future" ? "future-dated: no recency credit" : temporal === "stale" ? "stale observation" : `${age} days old`,
+      verified ? "independently attested" : record.verification === "verified" ? "verified status lacks independent attestation" : record.verification,
       ...(corroborationScore > 0 ? ["corroborated"] : []),
     ],
   };
 }
 
-export function withComputedConfidence(record: EvidenceRecord, policy: QualificationPolicy): ComputedEvidenceRecord {
-  return { ...record, confidence: computeEvidenceConfidence(record, policy) };
+export function withComputedConfidence(record: EvidenceRecord, policy: QualificationPolicy, referenceDate = policy.referenceDate): ComputedEvidenceRecord {
+  return { ...record, confidence: computeEvidenceConfidence(record, policy, referenceDate) };
 }
 
-function isCurrent(record: EvidenceRecord, policy: QualificationPolicy): boolean {
-  return daysBetween(record.source.observedAt, policy.referenceDate) <= policy.maximumEvidenceAgeDays;
+export function selectEvidenceByConfidenceThenRecency(records: readonly EvidenceRecord[], policy: QualificationPolicy, referenceDate = policy.referenceDate): EvidenceRecord | undefined {
+  return [...records].sort((left, right) => {
+    const score = computeEvidenceConfidence(right, policy, referenceDate).score - computeEvidenceConfidence(left, policy, referenceDate).score;
+    return score || right.source.observedAt.localeCompare(left.source.observedAt);
+  })[0];
 }
 
-function highestBand(records: readonly EvidenceRecord[], policy: QualificationPolicy): ConfidenceBand {
+function highestBand(records: readonly EvidenceRecord[], policy: QualificationPolicy, referenceDate: string): ConfidenceBand {
   return records.reduce<ConfidenceBand>((best, record) => {
-    const band = computeEvidenceConfidence(record, policy).band;
+    const band = computeEvidenceConfidence(record, policy, referenceDate).band;
     return confidenceRank(band) > confidenceRank(best) ? band : best;
   }, "insufficient");
 }
 
-/** Confidence is the primary selector; recency only breaks a confidence tie. */
-export function selectEvidenceByConfidenceThenRecency(
-  records: readonly EvidenceRecord[],
-  policy: QualificationPolicy,
-): EvidenceRecord | undefined {
-  return [...records].sort((left, right) => {
-    const confidenceDifference = computeEvidenceConfidence(right, policy).score - computeEvidenceConfidence(left, policy).score;
-    return confidenceDifference || right.source.observedAt.localeCompare(left.source.observedAt);
-  })[0];
+function gate(input: Omit<GateResult, "policyVersionId" | "referenceDate"> & { policy: QualificationPolicy; referenceDate: string }): GateResult {
+  return { ...input, policyVersionId: input.policy.id, referenceDate: input.referenceDate };
 }
 
-/** Legal evidence is jurisdiction-scoped, not selected from individual cemetery policy. */
-export function evaluateLegalGate(
-  countyId: CountyId,
-  evidence: readonly EvidenceRecord[],
-  policy: QualificationPolicy,
-): GateResult {
-  const records = evidence.filter(
-    (record) => record.subject === "legal" && record.countyId === countyId && isCurrent(record, policy),
-  );
-  const disqualifying = records.find((record) => record.facts.licensingPosition === "required_not_held");
-  if (disqualifying) {
-    return {
-      gate: "legal",
-      status: "block",
-      confidence: computeEvidenceConfidence(disqualifying, policy).band,
-      evidenceIds: [disqualifying.id],
-      reasons: ["jurisdiction requires a license that is not held"],
-    };
-  }
-  const contradiction = records.find(
-    (record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0,
-  );
-  if (contradiction) {
-    return {
-      gate: "legal",
-      status: "block",
-      confidence: "insufficient",
-      evidenceIds: [contradiction.id],
-      reasons: ["jurisdictional licensing evidence is contradicted"],
-    };
-  }
-  const exempt = records.find((record) => record.facts.licensingPosition === "exempt_with_written_basis");
-  if (exempt && !exempt.facts.writtenBasisLocator?.trim()) {
-    return {
-      gate: "legal",
-      status: "block",
-      confidence: computeEvidenceConfidence(exempt, policy).band,
-      evidenceIds: [exempt.id],
-      reasons: ["exempt position requires a current written basis memo"],
-    };
-  }
-  const support = records.find(
-    (record) =>
-      (record.facts.licensingPosition === "licensed" || record.facts.licensingPosition === "exempt_with_written_basis") &&
-      record.verification === "verified" &&
-      confidenceRank(computeEvidenceConfidence(record, policy).band) >= confidenceRank("medium"),
-  );
-  if (support) {
-    return {
-      gate: "legal",
-      status: "pass",
-      confidence: computeEvidenceConfidence(support, policy).band,
-      evidenceIds: [support.id],
-      reasons: [
-        support.facts.licensingPosition === "licensed"
-          ? "current verified jurisdictional licensing position"
-          : "current verified exemption with written basis",
-      ],
-    };
-  }
-  return {
-    gate: "legal",
-    status: "block",
-    confidence: highestBand(records, policy),
-    evidenceIds: records.map((record) => record.id),
-    reasons: ["jurisdictional licensing position is missing or not verified"],
-  };
+function legalSupportIsValid(record: EvidenceRecord, policy: QualificationPolicy, referenceDate: string): boolean {
+  return current(record, policy, referenceDate) &&
+    record.verification === "verified" &&
+    hasIndependentAttestation(record) &&
+    Boolean(record.source.locator.trim());
 }
 
-/**
- * County access is evaluated against every locked registry roster entry. Unknown
- * entries stay in the denominator; a bounded unknown share is allowed by policy.
- */
-export function evaluateAccessGate(
-  roster: Roster,
-  evidence: readonly EvidenceRecord[],
-  policy: QualificationPolicy,
-): GateResult {
-  if (roster.lockState !== "locked") {
-    return {
-      gate: "access",
-      status: "block",
-      confidence: "insufficient",
-      evidenceIds: [],
-      reasons: ["county roster must be locked before access can be qualified"],
-    };
-  }
-  if (roster.entries.length === 0) {
-    return { gate: "access", status: "block", confidence: "insufficient", evidenceIds: [], reasons: ["locked county roster is empty"] };
-  }
-
-  let permitted = 0;
-  let unknown = 0;
-  let confirmedUnits = 0;
-  const selectedIds: EvidenceRecord["id"][] = [];
-  let contradiction: EvidenceRecord | undefined;
-
-  for (const entry of roster.entries) {
-    const records = evidence.filter(
-      (record) =>
-        record.cemeteryId === entry.cemeteryId &&
-        record.subject === "access" &&
-        isCurrent(record, policy),
-    );
-    const entryContradiction = records.find(
-      (record) =>
-        record.verification === "contradicted" ||
-        record.contradictedByEvidenceIds.length > 0 ||
-        record.facts.accessDisposition === "contradicted",
-    );
-    if (entryContradiction) {
-      contradiction = entryContradiction;
-      selectedIds.push(entryContradiction.id);
-      continue;
-    }
-    const selected = selectEvidenceByConfidenceThenRecency(records, policy);
-    if (!selected) {
-      unknown += 1;
-      continue;
-    }
-    selectedIds.push(selected.id);
-    const disposition =
-      selected.verification === "contradicted" || selected.contradictedByEvidenceIds.length > 0
-        ? "contradicted"
-        : selected.facts.accessDisposition ?? "unknown";
-    if (disposition === "contradicted") {
-      contradiction = selected;
-      continue;
-    }
-    if (disposition === "permitted") {
-      permitted += 1;
-      confirmedUnits += selected.facts.inventory?.confirmedUnits ?? 0;
-    } else if (disposition === "unknown") {
-      unknown += 1;
-    }
-    // Prohibited entries stay in the denominator but add neither access nor unknown share.
-  }
-
-  if (contradiction) {
-    return {
-      gate: "access",
-      status: "block",
-      confidence: "insufficient",
-      evidenceIds: selectedIds,
-      reasons: ["contradictory access evidence blocks the county access gate"],
-    };
-  }
-
-  const denominator = roster.entries.length;
-  const coverage = permitted / denominator;
-  const unknownShare = unknown / denominator;
-  const confidence = highestBand(
-    evidence.filter((record) => selectedIds.includes(record.id)),
-    policy,
+/** Legal is jurisdiction-scoped and requires source locator plus independent attestation. */
+export function evaluateLegalGate(countyId: CountyId, evidence: readonly EvidenceRecord[], policy: QualificationPolicy, referenceDate = policy.referenceDate): GateResult {
+  const records = evidence.filter((record) => record.subject === "legal" && record.countyId === countyId);
+  const future = records.filter((record) => evidenceTemporalState(record, policy, referenceDate) === "future");
+  const currentRecords = records.filter((record) => current(record, policy, referenceDate));
+  const disqualifying = currentRecords.find((record) => record.facts.licensingPosition === "required_not_held");
+  if (disqualifying) return gate({ gate: "legal", status: "block", policy, referenceDate, confidence: computeEvidenceConfidence(disqualifying, policy, referenceDate).band, evidenceIds: [disqualifying.id], reasonCodes: ["LEGAL_REQUIRED_NOT_HELD"], reasons: ["Jurisdiction requires a license that is not held."] });
+  const contradiction = currentRecords.find((record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0);
+  if (contradiction) return gate({ gate: "legal", status: "block", policy, referenceDate, confidence: "insufficient", evidenceIds: [contradiction.id], reasonCodes: ["LEGAL_CONTRADICTION"], reasons: ["Jurisdictional licensing evidence is contradicted."] });
+  const exempt = currentRecords.find((record) => record.facts.licensingPosition === "exempt_with_written_basis");
+  if (exempt && !exempt.facts.writtenBasisLocator?.trim()) return gate({ gate: "legal", status: "block", policy, referenceDate, confidence: computeEvidenceConfidence(exempt, policy, referenceDate).band, evidenceIds: [exempt.id], reasonCodes: ["LEGAL_MISSING_WRITTEN_BASIS"], reasons: ["Exempt position requires a written basis locator."] });
+  const valid = currentRecords.find((record) =>
+    (record.facts.licensingPosition === "licensed" || record.facts.licensingPosition === "exempt_with_written_basis") && legalSupportIsValid(record, policy, referenceDate),
   );
-  const passes =
-    coverage >= policy.minimumAccessCoverage &&
-    confirmedUnits >= policy.minimumConfirmedUnits &&
-    unknownShare <= policy.maximumUnknownShare;
-  return {
-    gate: "access",
-    status: passes ? "pass" : "block",
-    confidence,
-    evidenceIds: selectedIds,
-    reasons: [
-      `${permitted}/${denominator} locked roster entries have known permitted access`,
-      `${confirmedUnits} confirmed unit(s) selected by confidence then recency`,
-      `${Math.round(unknownShare * 100)}% unknown share remains in the denominator`,
-      passes
-        ? "coverage, confirmed-unit, and bounded-unknown policy thresholds pass"
-        : "coverage, confirmed-unit, or bounded-unknown policy threshold is not met",
-    ],
-  };
+  if (valid) return gate({ gate: "legal", status: "pass", policy, referenceDate, confidence: computeEvidenceConfidence(valid, policy, referenceDate).band, evidenceIds: [valid.id], reasonCodes: [], reasons: [valid.facts.licensingPosition === "licensed" ? "Current independently attested jurisdictional license." : "Current independently attested exemption with written basis."] });
+  const missingLocator = currentRecords.find((record) => !record.source.locator.trim());
+  const missingAttestation = currentRecords.find((record) => record.verification === "verified" && !hasIndependentAttestation(record));
+  return gate({
+    gate: "legal", status: "block", policy, referenceDate, confidence: highestBand(currentRecords, policy, referenceDate), evidenceIds: records.map((record) => record.id),
+    reasonCodes: missingLocator ? ["LEGAL_MISSING_LOCATOR"] : missingAttestation ? ["LEGAL_MISSING_ATTESTATION"] : future.length > 0 ? ["EVIDENCE_FUTURE_DATED"] : ["LEGAL_STALE_OR_MISSING"],
+    reasons: [missingLocator ? "Legal evidence requires a source locator." : missingAttestation ? "Verified legal evidence requires a different independent attester." : future.length > 0 ? "Future-dated legal evidence cannot support the reference date." : "Jurisdictional legal support is stale, missing, or not verified."],
+  });
 }
 
-/** Demand remains cemetery-specific and distinct from county legal/access policy. */
-export function evaluateDemandGate(
-  cemeteryId: CemeteryId,
-  evidence: readonly EvidenceRecord[],
-  policy: QualificationPolicy,
-): GateResult {
-  const demandRecords = evidence.filter(
-    (record) => record.cemeteryId === cemeteryId && record.subject === "demand" && isCurrent(record, policy),
-  );
-  const contradiction = demandRecords.find(
-    (record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0,
-  );
-  if (contradiction) {
-    return {
-      gate: "demand",
-      status: "block",
-      confidence: "insufficient",
-      evidenceIds: demandRecords.map((record) => record.id),
-      reasons: ["contradictory demand evidence blocks the demand gate"],
-    };
-  }
-  const supporting = demandRecords.filter(
-    (record) =>
-      (record.facts.demandSignal === "strong" || record.facts.demandSignal === "moderate") &&
-      confidenceRank(computeEvidenceConfidence(record, policy).band) >= confidenceRank("medium"),
-  );
-  const status = supporting.length >= policy.minimumDemandSignals ? "pass" : "block";
-  return {
-    gate: "demand",
-    status,
-    confidence: highestBand(supporting, policy),
-    evidenceIds: supporting.map((record) => record.id),
-    reasons:
-      status === "pass"
-        ? [`${supporting.length} current sourced demand signal(s)`]
-        : [`requires ${policy.minimumDemandSignals} current sourced demand signal(s)`],
-  };
+export async function hashPolicyVersion(input: Omit<QualificationPolicyVersion, "id" | "immutableHash">): Promise<string> {
+  return hashObject({ version: input.version, thresholds: input.thresholds, referenceDate: input.referenceDate, effectiveAt: input.effectiveAt, parentId: input.parentId ?? null });
 }
 
-export function evaluateQualificationGates(input: {
-  countyId: CountyId;
-  cemeteryId: CemeteryId;
+export async function createInitialPolicy(input: { thresholds: QualificationThresholds; referenceDate: string; effectiveAt: string }): Promise<QualificationPolicyVersion> {
+  const draft = { version: 1, thresholds: input.thresholds, referenceDate: input.referenceDate, effectiveAt: input.effectiveAt } as Omit<QualificationPolicyVersion, "id" | "immutableHash">;
+  const immutableHash = await hashPolicyVersion(draft);
+  return { ...draft, id: `policy-${immutableHash}` as PolicyVersionId, immutableHash };
+}
+
+export function policyChangeRequiresApproval(input: { roster: Roster; outreachAttempts: readonly OutreachAttempt[] }): boolean {
+  return input.roster.lockState === "locked" || input.outreachAttempts.some((attempt) => attempt.rosterId === input.roster.id);
+}
+
+/** Threshold changes are append-only; an independent approval is required once a roster is locked or used. */
+export async function createPolicyAmendment(input: {
+  previous: QualificationPolicyVersion;
+  thresholds: QualificationThresholds;
+  referenceDate: string;
+  effectiveAt: string;
+  reason: string;
+  requesterId: string;
   roster: Roster;
-  evidence: readonly EvidenceRecord[];
-  policy: QualificationPolicy;
-}): readonly GateResult[] {
-  return [
-    evaluateLegalGate(input.countyId, input.evidence, input.policy),
-    evaluateAccessGate(input.roster, input.evidence, input.policy),
-    evaluateDemandGate(input.cemeteryId, input.evidence, input.policy),
-  ];
+  outreachAttempts: readonly OutreachAttempt[];
+  approval?: QualificationPolicyVersion["approval"];
+}): Promise<QualificationPolicyVersion> {
+  if (!input.reason.trim()) throw new Error("Policy amendment requires a rationale.");
+  if (policyChangeRequiresApproval(input)) {
+    if (!input.approval?.approverId || !input.approval.rationale.trim()) throw new Error("Locked roster policy amendment requires approver identity and rationale.");
+    if (input.approval.approverId === input.requesterId) throw new Error("Requester cannot approve a locked-roster policy amendment.");
+  }
+  const draft = {
+    version: input.previous.version + 1, thresholds: input.thresholds, referenceDate: input.referenceDate, effectiveAt: input.effectiveAt,
+    parentId: input.previous.id, amendmentReason: input.reason, approval: input.approval,
+  } as Omit<QualificationPolicyVersion, "id" | "immutableHash">;
+  const immutableHash = await hashPolicyVersion(draft);
+  return { ...draft, id: `policy-${immutableHash}` as PolicyVersionId, immutableHash };
 }
 
-export function blockersForGates(gates: readonly GateResult[], createdAt: CaseBlocker["createdAt"]): readonly CaseBlocker[] {
-  return gates.flatMap((gate) => {
-    if (gate.status === "pass") return [];
-    const joinedReasons = gate.reasons.join(" ");
-    const kind: CaseBlocker["kind"] =
-      gate.gate === "legal"
-        ? joinedReasons.includes("not held")
-          ? "legal_disqualified"
-          : joinedReasons.includes("written basis")
-            ? "legal_missing_written_basis"
-            : "legal_unverified"
-        : gate.gate === "access"
-          ? joinedReasons.includes("contradict")
-            ? "access_contradiction"
-            : joinedReasons.includes("unknown")
-              ? "access_unknown"
-              : "access_below_threshold"
-          : "demand_insufficient";
-    return [{
-      id: `${kind}-${gate.evidenceIds.join("-") || "none"}`,
-      kind,
-      status: "open",
-      createdAt,
-      evidenceIds: gate.evidenceIds,
-    }];
-  });
+export async function hashRuleVersion(version: Omit<CemeteryRuleVersion, "immutableHash">): Promise<string> { return hashObject({ cemeteryId: version.cemeteryId, version: version.version, rules: version.rules, effectiveAt: version.effectiveAt, supersedesId: version.supersedesId ?? null }); }
+export async function hashScopeVersion(version: Omit<CountyRosterScopeVersion, "immutableHash">): Promise<string> { return hashObject({ countyId: version.countyId, version: version.version, registryName: version.registryName, registryCutoffAt: version.registryCutoffAt }); }
+export async function hashCriteriaVersion(input: { caseId: TransferCaseId; version: number; rules: readonly CemeteryRule[]; parentId?: string }): Promise<string> { return hashObject({ caseId: input.caseId, version: input.version, rules: input.rules, parentId: input.parentId ?? null }); }
+
+function canonicalEntries(entries: readonly RosterEntry[]): RosterEntry[] {
+  return [...entries].sort((left, right) => left.cemeteryId.localeCompare(right.cemeteryId)).map((entry) => ({ ...entry, registryEvidenceIds: [...entry.registryEvidenceIds].sort() }));
+}
+async function rosterCommitment(countyId: CountyId, scope: CountyRosterScopeVersion, entries: readonly RosterEntry[]): Promise<string> {
+  return hashObject({ countyId, scopeVersionId: scope.id, scopeHash: scope.immutableHash, registryCutoffAt: scope.registryCutoffAt, entries: canonicalEntries(entries) });
 }
 
-export async function hashRuleVersion(version: Omit<CemeteryRuleVersion, "immutableHash">): Promise<string> {
-  return hashObject({
-    cemeteryId: version.cemeteryId,
-    version: version.version,
-    rules: version.rules,
-    effectiveAt: version.effectiveAt,
-    supersedesId: version.supersedesId ?? null,
-  });
-}
-
-export async function hashScopeVersion(
-  version: Omit<CountyRosterScopeVersion, "immutableHash">,
-): Promise<string> {
-  return hashObject({
-    countyId: version.countyId,
-    version: version.version,
-    registryName: version.registryName,
-    registryCutoffAt: version.registryCutoffAt,
-  });
-}
-
-export async function hashCriteriaVersion(input: {
-  caseId: TransferCaseId;
-  version: number;
-  rules: readonly CemeteryRule[];
-  parentId?: string;
-}): Promise<string> {
-  return hashObject({
-    caseId: input.caseId,
-    version: input.version,
-    rules: input.rules,
-    parentId: input.parentId ?? null,
-  });
-}
-
-/**
- * Scope derivation does not receive gates or case criteria. The caller provides
- * the objective registry membership snapshot; this function only canonicalizes,
- * deduplicates, fingerprints, and records it.
- */
-export async function deriveRoster(input: {
-  countyId: CountyId;
-  scope: CountyRosterScopeVersion;
-  generatedAt: Roster["generatedAt"];
-  registryEntries: readonly RosterEntry[];
-}): Promise<Roster> {
+/** Registry scope is objective-only. Every entry must explicitly bind to the roster county. */
+export async function deriveRoster(input: { countyId: CountyId; scope: CountyRosterScopeVersion; generatedAt: Roster["generatedAt"]; registryEntries: readonly RosterEntry[] }): Promise<Roster> {
   if (input.scope.countyId !== input.countyId) throw new Error("Roster county must match registry scope county.");
-  const entries = [...input.registryEntries]
-    .sort((left, right) => left.cemeteryId.localeCompare(right.cemeteryId))
-    .filter((entry, index, all) => index === 0 || entry.cemeteryId !== all[index - 1].cemeteryId)
-    .map((entry) => ({ ...entry, registryEvidenceIds: [...entry.registryEvidenceIds].sort() }));
-  const id = `roster-${await hashObject({
-    countyId: input.countyId,
-    scopeHash: input.scope.immutableHash,
-    registryCutoffAt: input.scope.registryCutoffAt,
-    entries,
-  })}` as Roster["id"];
-  return {
-    id,
-    countyId: input.countyId,
-    scopeVersionId: input.scope.id,
-    scopeHash: input.scope.immutableHash,
-    generatedAt: input.generatedAt,
-    registryCutoffAt: input.scope.registryCutoffAt,
-    entries,
-    lockState: "unlocked",
-  };
+  if (input.registryEntries.some((entry) => entry.countyId !== input.countyId)) throw new Error("Cross-county registry entry cannot be committed.");
+  const entries = canonicalEntries(input.registryEntries);
+  if (new Set(entries.map((entry) => entry.cemeteryId)).size !== entries.length) throw new Error("Roster contains duplicate registry membership.");
+  const commitmentHash = await rosterCommitment(input.countyId, input.scope, entries);
+  return { id: `roster-${commitmentHash}` as Roster["id"], countyId: input.countyId, scopeVersionId: input.scope.id, scopeHash: input.scope.immutableHash, commitmentHash, generatedAt: input.generatedAt, registryCutoffAt: input.scope.registryCutoffAt, entries, lockState: "unlocked" };
 }
+export function lockRosterForOutreach(roster: Roster, lockedAt: Roster["generatedAt"]): Roster { return roster.lockState === "locked" ? roster : { ...roster, lockState: "locked", lockedAt }; }
 
-export function lockRosterForOutreach(roster: Roster, lockedAt: Roster["generatedAt"]): Roster {
-  return roster.lockState === "locked" ? roster : { ...roster, lockState: "locked", lockedAt };
+export async function verifyRosterBinding(input: { roster: Roster; scope: CountyRosterScopeVersion; expectedCountyId: CountyId }): Promise<ReasonCode | undefined> {
+  if (input.roster.lockState !== "locked") return "ROSTER_UNLOCKED";
+  if (input.scope.countyId !== input.expectedCountyId || input.roster.countyId !== input.expectedCountyId) return "ROSTER_SCOPE_MISMATCH";
+  if (input.roster.scopeVersionId !== input.scope.id || input.roster.scopeHash !== input.scope.immutableHash) return "ROSTER_SCOPE_MISMATCH";
+  if (input.roster.entries.some((entry) => entry.countyId !== input.expectedCountyId)) return "ROSTER_CROSS_COUNTY_ENTRY";
+  const expectedHash = await rosterCommitment(input.roster.countyId, input.scope, input.roster.entries);
+  return expectedHash === input.roster.commitmentHash ? undefined : "ROSTER_BINDING_MISMATCH";
 }
 
 export function assertOutreachAllowed(roster: Roster, scopeVersionId: ScopeVersionId, cemeteryId: CemeteryId): void {
   if (roster.lockState !== "locked") throw new Error("Roster must be locked before outreach.");
-  if (roster.scopeVersionId !== scopeVersionId || !roster.scopeHash.startsWith("sha256-")) {
-    throw new Error("Roster must retain its locked SHA-256 registry scope.");
-  }
-  if (!roster.entries.some((entry) => entry.cemeteryId === cemeteryId)) {
-    throw new Error("Outreach target is not in the locked registry roster.");
-  }
+  if (roster.scopeVersionId !== scopeVersionId || !roster.commitmentHash.startsWith("sha256-")) throw new Error("Roster must retain its committed SHA-256 scope binding.");
+  if (!roster.entries.some((entry) => entry.cemeteryId === cemeteryId && entry.countyId === roster.countyId)) throw new Error("Outreach target is not in the committed county roster.");
 }
 
-/** Post-outreach changes are append-only and require an independent approval record. */
-export async function createCriteriaAmendment(input: {
-  previous: CriteriaVersion;
-  rules: readonly CemeteryRule[];
-  reason: string;
-  requesterId: string;
-  hasOutreach: boolean;
-  approval?: CriteriaVersion["approval"];
-  createdAt: CriteriaVersion["createdAt"];
-}): Promise<CriteriaVersion> {
+export interface CountyInventoryAssessment {
+  selectedEvidenceIds: readonly EvidenceRecord["id"][];
+  reasonCodes: readonly ReasonCode[];
+  totalReportedUnits: number;
+  confirmedPermittedUnits: number;
+  unknownInventoryUnits: number;
+  unknownInventoryShare: number;
+  unknownSensitivity: UnknownSensitivityBand;
+  supplyByCemetery: ReadonlyMap<CemeteryId, number>;
+  confidence: ConfidenceBand;
+}
+function sensitivity(share: number): UnknownSensitivityBand { return share === 0 ? "none" : share <= 0.1 ? "low" : share <= 0.25 ? "moderate" : share <= 0.5 ? "high" : "critical"; }
+
+/** Collects inventory only from the locked county commitment and rejects cross-county access records. */
+export async function assessCountyInventory(input: { roster: Roster; scope: CountyRosterScopeVersion; expectedCountyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<CountyInventoryAssessment> {
+  const referenceDate = input.referenceDate ?? input.policy.referenceDate;
+  const bindingError = await verifyRosterBinding({ roster: input.roster, scope: input.scope, expectedCountyId: input.expectedCountyId });
+  if (bindingError) return { selectedEvidenceIds: [], reasonCodes: [bindingError], totalReportedUnits: 0, confirmedPermittedUnits: 0, unknownInventoryUnits: 0, unknownInventoryShare: 1, unknownSensitivity: "critical", supplyByCemetery: new Map(), confidence: "insufficient" };
+  let totalReportedUnits = 0;
+  let confirmedPermittedUnits = 0;
+  let unknownInventoryUnits = 0;
+  const selected: EvidenceRecord[] = [];
+  const reasonCodes: ReasonCode[] = [];
+  const supplyByCemetery = new Map<CemeteryId, number>();
+  for (const entry of input.roster.entries) {
+    const allAccess = input.evidence.filter((record) => record.subject === "access" && record.cemeteryId === entry.cemeteryId);
+    if (allAccess.some((record) => record.countyId && record.countyId !== input.expectedCountyId)) reasonCodes.push("ACCESS_CROSS_COUNTY_EVIDENCE");
+    const countyAccess = allAccess.filter((record) => record.countyId === input.expectedCountyId);
+    if (countyAccess.some((record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0 || record.facts.accessDisposition === "contradicted")) reasonCodes.push("ACCESS_CONTRADICTION");
+    const chosen = selectEvidenceByConfidenceThenRecency(countyAccess.filter((record) => current(record, input.policy, referenceDate)), input.policy, referenceDate);
+    if (!chosen || chosen.facts.inventory?.reportedUnits === null || chosen.facts.inventory?.confirmedUnits === null) {
+      reasonCodes.push("ACCESS_INVENTORY_MISSING");
+      continue;
+    }
+    selected.push(chosen);
+    const reported = chosen.facts.inventory.reportedUnits;
+    const confirmed = Math.min(reported, Math.max(0, chosen.facts.inventory.confirmedUnits));
+    totalReportedUnits += reported;
+    if (chosen.facts.accessDisposition !== "prohibited") {
+      confirmedPermittedUnits += confirmed;
+      supplyByCemetery.set(entry.cemeteryId, confirmed);
+    }
+    if (chosen.facts.accessDisposition === "unknown") unknownInventoryUnits += Math.max(0, reported - confirmed);
+    else if (chosen.facts.accessDisposition === "permitted") unknownInventoryUnits += Math.max(0, reported - confirmed);
+  }
+  const unknownInventoryShare = totalReportedUnits > 0 ? unknownInventoryUnits / totalReportedUnits : 1;
+  return { selectedEvidenceIds: selected.map((record) => record.id), reasonCodes: unique(reasonCodes), totalReportedUnits, confirmedPermittedUnits, unknownInventoryUnits, unknownInventoryShare, unknownSensitivity: sensitivity(unknownInventoryShare), supplyByCemetery, confidence: highestBand(selected, input.policy, referenceDate) };
+}
+
+export async function evaluateAccessGate(input: { roster: Roster; scope: CountyRosterScopeVersion; countyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<GateResult> {
+  const referenceDate = input.referenceDate ?? input.policy.referenceDate;
+  const assessment = await assessCountyInventory({ roster: input.roster, scope: input.scope, expectedCountyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate });
+  const codes = [...assessment.reasonCodes];
+  const thresholds = input.policy.thresholds;
+  const coverage = assessment.totalReportedUnits > 0 ? assessment.confirmedPermittedUnits / assessment.totalReportedUnits : 0;
+  if (coverage < thresholds.minimumInventoryWeightedAccessCoverage) codes.push("ACCESS_COVERAGE_BELOW_THRESHOLD");
+  if (assessment.confirmedPermittedUnits < thresholds.minimumConfirmedPermittedUnits) codes.push("ACCESS_CONFIRMED_UNITS_BELOW_MINIMUM");
+  if (assessment.unknownInventoryUnits > thresholds.maximumUnknownInventoryUnits) codes.push("ACCESS_UNKNOWN_UNITS_ABOVE_BOUND");
+  if (assessment.unknownInventoryShare > thresholds.maximumUnknownInventoryShare) codes.push("ACCESS_UNKNOWN_SHARE_ABOVE_BOUND");
+  const finalCodes = unique(codes);
+  return gate({
+    gate: "access", status: finalCodes.length === 0 ? "pass" : "block", policy: input.policy, referenceDate, confidence: assessment.confidence, evidenceIds: assessment.selectedEvidenceIds, reasonCodes: finalCodes,
+    reasons: finalCodes.length === 0 ? ["Committed county roster passes inventory-weighted access thresholds."] : ["Committed county access is blocked by: " + finalCodes.join(", ") + "."],
+    metrics: { inventoryWeightedCoverage: coverage, confirmedPermittedUnits: assessment.confirmedPermittedUnits, unknownInventoryUnits: assessment.unknownInventoryUnits, unknownInventoryShare: assessment.unknownInventoryShare, unknownSensitivity: assessment.unknownSensitivity },
+  });
+}
+
+/** Demand is county-level and requires locked-roster supply diversity, not a single cemetery signal. */
+export async function evaluateDemandGate(input: { roster: Roster; scope: CountyRosterScopeVersion; countyId: CountyId; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<GateResult> {
+  const referenceDate = input.referenceDate ?? input.policy.referenceDate;
+  const assessment = await assessCountyInventory({ roster: input.roster, scope: input.scope, expectedCountyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate });
+  const demandRecords = input.evidence.filter((record) => record.subject === "demand" && record.countyId === input.countyId);
+  const codes = [...assessment.reasonCodes];
+  if (demandRecords.some((record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0)) codes.push("DEMAND_CONTRADICTION");
+  const signals = demandRecords.filter((record) => current(record, input.policy, referenceDate) && (record.facts.demandSignal === "strong" || record.facts.demandSignal === "moderate") && confidenceRank(computeEvidenceConfidence(record, input.policy, referenceDate).band) >= confidenceRank("medium"));
+  const maxConcentration = assessment.confirmedPermittedUnits === 0 ? 1 : Math.max(0, ...assessment.supplyByCemetery.values()) / assessment.confirmedPermittedUnits;
+  if (signals.length < input.policy.thresholds.minimumDemandSignals) codes.push("DEMAND_SIGNAL_INSUFFICIENT");
+  if (assessment.confirmedPermittedUnits < input.policy.thresholds.minimumConfirmedPermittedSupply) codes.push("DEMAND_SUPPLY_BELOW_MINIMUM");
+  if (maxConcentration > input.policy.thresholds.maximumCemeterySupplyConcentration) codes.push("DEMAND_CONCENTRATION_ABOVE_BOUND");
+  const finalCodes = unique(codes);
+  return gate({
+    gate: "demand", status: finalCodes.length === 0 ? "pass" : "block", policy: input.policy, referenceDate, confidence: highestBand(signals, input.policy, referenceDate), evidenceIds: unique([...signals.map((record) => record.id), ...assessment.selectedEvidenceIds]), reasonCodes: finalCodes,
+    reasons: finalCodes.length === 0 ? ["County demand, committed supply, and concentration thresholds pass."] : ["County demand is blocked by: " + finalCodes.join(", ") + "."],
+    metrics: { demandSignals: signals.length, confirmedPermittedSupply: assessment.confirmedPermittedUnits, maxCemeterySupplyConcentration: maxConcentration },
+  });
+}
+
+export async function evaluateQualificationGates(input: { countyId: CountyId; roster: Roster; scope: CountyRosterScopeVersion; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate?: string }): Promise<readonly GateResult[]> {
+  const referenceDate = input.referenceDate ?? input.policy.referenceDate;
+  const [access, demand] = await Promise.all([
+    evaluateAccessGate({ roster: input.roster, scope: input.scope, countyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate }),
+    evaluateDemandGate({ roster: input.roster, scope: input.scope, countyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate }),
+  ]);
+  return [evaluateLegalGate(input.countyId, input.evidence, input.policy, referenceDate), access, demand];
+}
+
+export function computeCountyVerdict(gates: readonly GateResult[]): CountyVerdict { return gates.some((item) => item.status === "block") ? "blocked" : gates.every((item) => item.status === "pass") ? "qualified" : "researching"; }
+
+export function blockersForGates(gates: readonly GateResult[], createdAt: CaseBlocker["createdAt"]): readonly CaseBlocker[] {
+  return gates.flatMap((item) => {
+    if (item.status === "pass") return [];
+    const codes = item.reasonCodes;
+    const kind: CaseBlocker["kind"] = item.gate === "legal" ? codes.includes("LEGAL_REQUIRED_NOT_HELD") ? "legal_disqualified" : codes.includes("LEGAL_MISSING_WRITTEN_BASIS") ? "legal_missing_written_basis" : "legal_unverified" : item.gate === "access" ? codes.includes("ACCESS_CONTRADICTION") ? "access_contradiction" : codes.some((code) => code.includes("UNKNOWN") || code === "ACCESS_INVENTORY_MISSING") ? "access_unknown" : "access_below_threshold" : "demand_insufficient";
+    return [{ id: `${kind}-${item.policyVersionId}-${item.gate}`, kind, status: "open", createdAt, evidenceIds: item.evidenceIds, reasonCodes: codes }];
+  });
+}
+
+/** Reference-date re-evaluation preserves stage and produces deterministic expiry blockers. */
+export async function evaluateCaseAtReferenceDate(input: { caseRecord: TransferCase; roster: Roster; scope: CountyRosterScopeVersion; evidence: readonly EvidenceRecord[]; policy: QualificationPolicy; referenceDate: string }): Promise<TemporalCaseEvaluation> {
+  const gateResults = await evaluateQualificationGates({ countyId: input.caseRecord.countyId, roster: input.roster, scope: input.scope, evidence: input.evidence, policy: input.policy, referenceDate: input.referenceDate });
+  return { stage: input.caseRecord.stage, verdict: computeCountyVerdict(gateResults), gateResults, blockers: blockersForGates(gateResults, input.referenceDate as CaseBlocker["createdAt"]), referenceDate: input.referenceDate as TemporalCaseEvaluation["referenceDate"] };
+}
+
+export async function createCriteriaAmendment(input: { previous: CriteriaVersion; rules: readonly CemeteryRule[]; reason: string; requesterId: string; hasOutreach: boolean; approval?: CriteriaVersion["approval"]; createdAt: CriteriaVersion["createdAt"] }): Promise<CriteriaVersion> {
   if (!input.reason.trim()) throw new Error("Criteria amendment requires a rationale.");
   if (input.hasOutreach) {
-    if (!input.approval?.approverId || !input.approval.rationale.trim()) {
-      throw new Error("Post-outreach amendment requires approver identity and rationale.");
-    }
-    if (input.approval.approverId === input.requesterId) {
-      throw new Error("Requester cannot approve their own post-outreach amendment.");
-    }
+    if (!input.approval?.approverId || !input.approval.rationale.trim()) throw new Error("Post-outreach amendment requires approver identity and rationale.");
+    if (input.approval.approverId === input.requesterId) throw new Error("Requester cannot approve their own post-outreach amendment.");
   }
-  const version = input.previous.version + 1;
-  const criteriaHash = await hashCriteriaVersion({
-    caseId: input.previous.caseId,
-    version,
-    rules: input.rules,
-    parentId: input.previous.id,
-  });
-  return {
-    id: `criteria-${criteriaHash}` as CriteriaVersion["id"],
-    caseId: input.previous.caseId,
-    version,
-    rules: input.rules,
-    createdAt: input.createdAt,
-    criteriaHash,
-    parentId: input.previous.id,
-    amendmentReason: input.reason,
-    approval: input.approval,
-  };
+  const criteriaHash = await hashCriteriaVersion({ caseId: input.previous.caseId, version: input.previous.version + 1, rules: input.rules, parentId: input.previous.id });
+  return { id: `criteria-${criteriaHash}` as CriteriaVersion["id"], caseId: input.previous.caseId, version: input.previous.version + 1, rules: input.rules, createdAt: input.createdAt, criteriaHash, parentId: input.previous.id, amendmentReason: input.reason, approval: input.approval };
 }
