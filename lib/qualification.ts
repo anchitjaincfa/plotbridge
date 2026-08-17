@@ -253,12 +253,16 @@ export async function assessCountyInventory(input: { roster: Roster; scope: Coun
     const countyAccess = allAccess.filter((record) => record.countyId === input.expectedCountyId);
     if (countyAccess.some((record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0 || record.facts.accessDisposition === "contradicted")) reasonCodes.push("ACCESS_CONTRADICTION");
     const chosen = selectEvidenceByConfidenceThenRecency(countyAccess.filter((record) => current(record, input.policy, referenceDate)), input.policy, referenceDate);
-    if (!chosen || !chosen.facts.inventory || chosen.facts.inventory.reportedUnits === null || chosen.facts.inventory.confirmedUnits === null) {
+    if (!chosen) {
+      reasonCodes.push("ACCESS_INVENTORY_MISSING");
+      continue;
+    }
+    const inventory = chosen.facts.inventory;
+    if (!inventory || inventory.reportedUnits === null || inventory.confirmedUnits === null) {
       reasonCodes.push("ACCESS_INVENTORY_MISSING");
       continue;
     }
     selected.push(chosen);
-    const inventory = chosen.facts.inventory;
     const reported = inventory.reportedUnits;
     const confirmed = Math.min(reported, Math.max(0, inventory.confirmedUnits));
     totalReportedUnits += reported;
