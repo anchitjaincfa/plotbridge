@@ -155,10 +155,18 @@ if (failures.length === 0) {
     equal(qualification.evaluateAccessGate(aggregateRoster, moreUnknownEvidence, boundedPolicy).status, "block", "additional unknowns must not improve access");
 
     // Contradictions, missing exemption basis, and self-approval are hard blocks.
-    const contradictoryEvidence = set.evidence.map((record) =>
-      record.id === "e-holloway-access" ? { ...record, verification: "contradicted" } : record,
+    const nonSelectedContradiction = {
+      ...hollowayAccess,
+      id: "e-holloway-access-conflict",
+      verification: "contradicted",
+      facts: { ...hollowayAccess.facts, accessDisposition: "contradicted" },
+    };
+    const contradictoryEvidence = [...set.evidence, nonSelectedContradiction];
+    equal(
+      qualification.evaluateAccessGate(set.rosters[0], contradictoryEvidence, fixtures.DEMO_POLICY).status,
+      "block",
+      "a nonselected contradiction blocks access rather than being deprioritized",
     );
-    equal(qualification.evaluateAccessGate(set.rosters[0], contradictoryEvidence, fixtures.DEMO_POLICY).status, "block", "contradiction blocks access");
     const noMemoEvidence = set.evidence.map((record) =>
       record.id === "e-valebridge-legal" ? { ...record, facts: { ...record.facts, writtenBasisLocator: "" } } : record,
     );
