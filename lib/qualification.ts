@@ -302,7 +302,8 @@ export async function evaluateDemandGate(input: { roster: Roster; scope: CountyR
   const referenceDate = input.referenceDate ?? input.policy.referenceDate;
   const assessment = await assessCountyInventory({ roster: input.roster, scope: input.scope, expectedCountyId: input.countyId, evidence: input.evidence, policy: input.policy, referenceDate });
   const demandRecords = input.evidence.filter((record) => record.subject === "demand" && record.countyId === input.countyId);
-  const codes = [...assessment.reasonCodes];
+  // Demand shares only roster-integrity and contradictory-access faults; a missing access snapshot is an access blocker, not a fabricated demand failure.
+  const codes = assessment.reasonCodes.filter((code) => code.startsWith("ROSTER_") || code === "ACCESS_CROSS_COUNTY_EVIDENCE" || code === "ACCESS_CONTRADICTION");
   if (demandRecords.some((record) => record.verification === "contradicted" || record.contradictedByEvidenceIds.length > 0)) codes.push("DEMAND_CONTRADICTION");
   const signals = demandRecords.filter((record) => current(record, input.policy, referenceDate) && (record.facts.demandSignal === "strong" || record.facts.demandSignal === "moderate") && confidenceRank(computeEvidenceConfidence(record, input.policy, referenceDate).band) >= confidenceRank("medium"));
   const maxConcentration = assessment.confirmedPermittedUnits === 0 ? 1 : Math.max(0, ...assessment.supplyByCemetery.values()) / assessment.confirmedPermittedUnits;
