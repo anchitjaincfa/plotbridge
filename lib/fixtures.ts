@@ -6,12 +6,15 @@ import type {
   CemeteryRuleVersion,
   County,
   CountyId,
+  CountyRosterScopeVersion,
   CriteriaVersion,
   EvidenceId,
   EvidenceRecord,
+  ISODate,
   OutreachAttempt,
   QualificationPolicy,
   Roster,
+  SourceReference,
   TransferCase,
   TransferCaseId,
 } from "./domain";
@@ -22,14 +25,16 @@ import {
   evaluateQualificationGates,
   hashCriteriaVersion,
   hashRuleVersion,
+  hashScopeVersion,
   lockRosterForOutreach,
 } from "./qualification";
 
-/** This fixed date keeps the demo deterministic and avoids live data behavior. */
+/** Fixed inputs make this fixture set deterministic and entirely fictional. */
 export const DEMO_DATE = "2026-08-16" as const;
-
 export const DEMO_POLICY: QualificationPolicy = {
   minimumAccessCoverage: 0.8,
+  minimumConfirmedUnits: 20,
+  maximumUnknownShare: 0.25,
   minimumDemandSignals: 2,
   maximumEvidenceAgeDays: 180,
   referenceDate: DEMO_DATE,
@@ -40,7 +45,6 @@ const cemeteryId = (value: string) => value as CemeteryId;
 const evidenceId = (value: string) => value as EvidenceId;
 const caseId = (value: string) => value as TransferCaseId;
 
-/** The public demo is intentionally restricted to these four invented counties. */
 export const DEMO_COUNTIES: readonly County[] = [
   { id: countyId("county-flintmere"), demoCode: "F-FLM", label: "Flintmere County", fictional: true },
   { id: countyId("county-harrowbay"), demoCode: "F-HBR", label: "Harrowbay County", fictional: true },
@@ -55,399 +59,233 @@ export const DEMO_CEMETERIES: readonly Cemetery[] = [
   { id: cemeteryId("cemetery-willow-quay"), displayName: "Willow Quay Memorial", fictional: true },
 ];
 
-const source = (slug: string, observedAt = "2026-07-20") => ({
-  publisher: "PlotBridge fictional records",
-  url: `https://evidence.example.test/${slug}`,
-  locator: `fixture:${slug}`,
-  observedAt: observedAt as typeof DEMO_DATE,
-  retrievedAt: DEMO_DATE,
-  sourceClass: "official_record" as const,
-});
+function source(slug: string, observedAt: ISODate = "2026-07-20"): SourceReference {
+  return {
+    publisher: "PlotBridge fictional records",
+    url: `https://evidence.example.test/${slug}`,
+    locator: `fixture:${slug}`,
+    observedAt,
+    retrievedAt: DEMO_DATE,
+    sourceClass: "official_record",
+  };
+}
 
-/** All observations are imaginary seed material; no real county is represented. */
+/** Illustrative observations only; none identify a real place or organization. */
 export const DEMO_EVIDENCE: readonly EvidenceRecord[] = [
   {
-    id: evidenceId("e-holloway-flintmere"),
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    countyId: countyId("county-flintmere"),
-    subject: "service_area",
-    observation: "Holloway Memorial serves the fictional Flintmere County area.",
-    source: source("holloway-flintmere"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { serviceAreaCountyId: countyId("county-flintmere") },
+    id: evidenceId("e-holloway-flintmere"), cemeteryId: cemeteryId("cemetery-holloway"), countyId: countyId("county-flintmere"), subject: "service_area",
+    observation: "Holloway Memorial is listed in the fictional Flintmere registry.", source: source("holloway-flintmere"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { serviceAreaCountyId: countyId("county-flintmere") },
   },
   {
-    id: evidenceId("e-holloway-harrowbay"),
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    countyId: countyId("county-harrowbay"),
-    subject: "service_area",
-    observation: "Holloway Memorial also serves the fictional Harrowbay County area.",
-    source: source("holloway-harrowbay"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { serviceAreaCountyId: countyId("county-harrowbay") },
+    id: evidenceId("e-holloway-harrowbay"), cemeteryId: cemeteryId("cemetery-holloway"), countyId: countyId("county-harrowbay"), subject: "service_area",
+    observation: "Holloway Memorial also appears in the fictional Harrowbay registry.", source: source("holloway-harrowbay"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { serviceAreaCountyId: countyId("county-harrowbay") },
   },
   {
-    id: evidenceId("e-holloway-legal"),
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    subject: "legal",
-    observation: "Current fictional record supports eligibility under the objective rule.",
-    source: source("holloway-legal"),
-    verification: "verified",
-    corroboratingEvidenceIds: [evidenceId("e-holloway-legal-corroboration")],
-    contradictedByEvidenceIds: [],
-    facts: { legalEligibility: "eligible" },
+    id: evidenceId("e-flintmere-legal"), countyId: countyId("county-flintmere"), subject: "legal",
+    observation: "The fictional Flintmere jurisdiction record shows a current license.", source: source("flintmere-legal"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { licensingPosition: "licensed" },
   },
   {
-    id: evidenceId("e-holloway-legal-corroboration"),
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    subject: "legal",
-    observation: "Second fictional record corroborates Holloway eligibility.",
-    source: source("holloway-legal-corroboration", "2026-07-22"),
-    verification: "corroborated",
-    corroboratingEvidenceIds: [evidenceId("e-holloway-legal")],
-    contradictedByEvidenceIds: [],
-    facts: { legalEligibility: "eligible" },
+    id: evidenceId("e-harrowbay-legal"), countyId: countyId("county-harrowbay"), subject: "legal",
+    observation: "The fictional Harrowbay jurisdiction requires a license that is not held.", source: source("harrowbay-legal"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { licensingPosition: "required_not_held" },
   },
   {
-    id: evidenceId("e-holloway-access"),
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    subject: "access",
-    observation: "Ninety-two of ninety-two recorded units have confirmed access.",
-    source: source("holloway-access"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { inventory: { totalUnits: 92, confirmedAccessibleUnits: 92, unknownUnits: 0 } },
+    id: evidenceId("e-cindernook-legal"), countyId: countyId("county-cindernook"), subject: "legal",
+    observation: "The fictional Cindernook jurisdiction record shows a current license.", source: source("cindernook-legal"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { licensingPosition: "licensed" },
   },
   {
-    id: evidenceId("e-holloway-demand-a"),
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    subject: "demand",
-    observation: "A current fictional demand observation is documented.",
-    source: source("holloway-demand-a"),
-    verification: "corroborated",
-    corroboratingEvidenceIds: [evidenceId("e-holloway-demand-b")],
-    contradictedByEvidenceIds: [],
-    facts: { demandSignal: "strong" },
+    id: evidenceId("e-valebridge-legal"), countyId: countyId("county-valebridge"), subject: "legal",
+    observation: "The fictional Valebridge jurisdiction has an exemption supported by a written basis.", source: source("valebridge-legal"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { licensingPosition: "exempt_with_written_basis", writtenBasisLocator: "fixture:valebridge-memo" },
   },
   {
-    id: evidenceId("e-holloway-demand-b"),
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    subject: "demand",
-    observation: "A second current fictional demand observation is documented.",
-    source: source("holloway-demand-b", "2026-07-28"),
-    verification: "corroborated",
-    corroboratingEvidenceIds: [evidenceId("e-holloway-demand-a")],
-    contradictedByEvidenceIds: [],
-    facts: { demandSignal: "moderate" },
+    id: evidenceId("e-holloway-access"), cemeteryId: cemeteryId("cemetery-holloway"), subject: "access",
+    observation: "Ninety-two confirmed units have permitted access.", source: source("holloway-access"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { accessDisposition: "permitted", inventory: { confirmedUnits: 92, reportedUnits: 92 } },
   },
   {
-    id: evidenceId("e-cedar-legal-positive"),
-    cemeteryId: cemeteryId("cemetery-cedar-vale"),
-    subject: "legal",
-    observation: "An older fictional record previously supported eligibility.",
-    source: source("cedar-legal-positive", "2025-01-01"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [evidenceId("e-cedar-legal-negative")],
-    facts: { legalEligibility: "eligible" },
+    id: evidenceId("e-cedar-access"), cemeteryId: cemeteryId("cemetery-cedar-vale"), subject: "access",
+    observation: "Forty confirmed units have permitted access.", source: source("cedar-access"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { accessDisposition: "permitted", inventory: { confirmedUnits: 40, reportedUnits: 40 } },
   },
   {
-    id: evidenceId("e-cedar-legal-negative"),
-    cemeteryId: cemeteryId("cemetery-cedar-vale"),
-    subject: "legal",
-    observation: "A current fictional rule record indicates ineligibility.",
-    source: source("cedar-legal-negative"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { legalEligibility: "ineligible" },
+    id: evidenceId("e-northgate-access"), cemeteryId: cemeteryId("cemetery-northgate"), subject: "access",
+    observation: "Fifteen of one hundred reported units are confirmed; the registry access position remains unknown.", source: source("northgate-access"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { accessDisposition: "unknown", inventory: { confirmedUnits: 15, reportedUnits: 100 } },
   },
   {
-    id: evidenceId("e-cedar-access"),
-    cemeteryId: cemeteryId("cemetery-cedar-vale"),
-    subject: "access",
-    observation: "All forty recorded units have confirmed access.",
-    source: source("cedar-access"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { inventory: { totalUnits: 40, confirmedAccessibleUnits: 40, unknownUnits: 0 } },
+    id: evidenceId("e-willow-access"), cemeteryId: cemeteryId("cemetery-willow-quay"), subject: "access",
+    observation: "Ninety confirmed units have permitted access.", source: source("willow-access"), verification: "verified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { accessDisposition: "permitted", inventory: { confirmedUnits: 90, reportedUnits: 100 } },
   },
   {
-    id: evidenceId("e-cedar-demand-a"),
-    cemeteryId: cemeteryId("cemetery-cedar-vale"),
-    subject: "demand",
-    observation: "A current fictional demand observation is documented.",
-    source: source("cedar-demand-a"),
-    verification: "corroborated",
-    corroboratingEvidenceIds: [evidenceId("e-cedar-demand-b")],
-    contradictedByEvidenceIds: [],
-    facts: { demandSignal: "strong" },
+    id: evidenceId("e-holloway-demand-a"), cemeteryId: cemeteryId("cemetery-holloway"), subject: "demand",
+    observation: "A current fictional demand observation is documented.", source: source("holloway-demand-a"), verification: "corroborated",
+    corroboratingEvidenceIds: [evidenceId("e-holloway-demand-b")], contradictedByEvidenceIds: [], facts: { demandSignal: "strong" },
   },
   {
-    id: evidenceId("e-cedar-demand-b"),
-    cemeteryId: cemeteryId("cemetery-cedar-vale"),
-    subject: "demand",
-    observation: "A second fictional demand observation is documented.",
-    source: source("cedar-demand-b"),
-    verification: "corroborated",
-    corroboratingEvidenceIds: [evidenceId("e-cedar-demand-a")],
-    contradictedByEvidenceIds: [],
-    facts: { demandSignal: "moderate" },
+    id: evidenceId("e-holloway-demand-b"), cemeteryId: cemeteryId("cemetery-holloway"), subject: "demand",
+    observation: "A second current fictional demand observation is documented.", source: source("holloway-demand-b", "2026-07-28"), verification: "corroborated",
+    corroboratingEvidenceIds: [evidenceId("e-holloway-demand-a")], contradictedByEvidenceIds: [], facts: { demandSignal: "moderate" },
   },
   {
-    id: evidenceId("e-northgate-legal"),
-    cemeteryId: cemeteryId("cemetery-northgate"),
-    subject: "legal",
-    observation: "Current fictional record supports eligibility under the objective rule.",
-    source: source("northgate-legal"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { legalEligibility: "eligible" },
+    id: evidenceId("e-cedar-demand-a"), cemeteryId: cemeteryId("cemetery-cedar-vale"), subject: "demand",
+    observation: "A current fictional demand observation is documented.", source: source("cedar-demand-a"), verification: "corroborated",
+    corroboratingEvidenceIds: [evidenceId("e-cedar-demand-b")], contradictedByEvidenceIds: [], facts: { demandSignal: "strong" },
   },
   {
-    id: evidenceId("e-northgate-access"),
-    cemeteryId: cemeteryId("cemetery-northgate"),
-    subject: "access",
-    observation: "Fifteen of one hundred units are confirmed; eighty-five remain unknown.",
-    source: source("northgate-access"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { inventory: { totalUnits: 100, confirmedAccessibleUnits: 15, unknownUnits: 85 } },
+    id: evidenceId("e-cedar-demand-b"), cemeteryId: cemeteryId("cemetery-cedar-vale"), subject: "demand",
+    observation: "A second current fictional demand observation is documented.", source: source("cedar-demand-b"), verification: "corroborated",
+    corroboratingEvidenceIds: [evidenceId("e-cedar-demand-a")], contradictedByEvidenceIds: [], facts: { demandSignal: "moderate" },
   },
   {
-    id: evidenceId("e-northgate-demand-a"),
-    cemeteryId: cemeteryId("cemetery-northgate"),
-    subject: "demand",
-    observation: "A current fictional demand observation is documented.",
-    source: source("northgate-demand-a"),
-    verification: "corroborated",
-    corroboratingEvidenceIds: [evidenceId("e-northgate-demand-b")],
-    contradictedByEvidenceIds: [],
-    facts: { demandSignal: "strong" },
+    id: evidenceId("e-northgate-demand-a"), cemeteryId: cemeteryId("cemetery-northgate"), subject: "demand",
+    observation: "A current fictional demand observation is documented.", source: source("northgate-demand-a"), verification: "corroborated",
+    corroboratingEvidenceIds: [evidenceId("e-northgate-demand-b")], contradictedByEvidenceIds: [], facts: { demandSignal: "strong" },
   },
   {
-    id: evidenceId("e-northgate-demand-b"),
-    cemeteryId: cemeteryId("cemetery-northgate"),
-    subject: "demand",
-    observation: "A second fictional demand observation is documented.",
-    source: source("northgate-demand-b"),
-    verification: "corroborated",
-    corroboratingEvidenceIds: [evidenceId("e-northgate-demand-a")],
-    contradictedByEvidenceIds: [],
-    facts: { demandSignal: "moderate" },
+    id: evidenceId("e-northgate-demand-b"), cemeteryId: cemeteryId("cemetery-northgate"), subject: "demand",
+    observation: "A second current fictional demand observation is documented.", source: source("northgate-demand-b"), verification: "corroborated",
+    corroboratingEvidenceIds: [evidenceId("e-northgate-demand-a")], contradictedByEvidenceIds: [], facts: { demandSignal: "moderate" },
   },
   {
-    id: evidenceId("e-willow-legal"),
-    cemeteryId: cemeteryId("cemetery-willow-quay"),
-    subject: "legal",
-    observation: "Current fictional record supports eligibility under the objective rule.",
-    source: source("willow-legal"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { legalEligibility: "eligible" },
-  },
-  {
-    id: evidenceId("e-willow-access"),
-    cemeteryId: cemeteryId("cemetery-willow-quay"),
-    subject: "access",
-    observation: "Ninety of one hundred recorded units have confirmed access.",
-    source: source("willow-access"),
-    verification: "verified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { inventory: { totalUnits: 100, confirmedAccessibleUnits: 90, unknownUnits: 0 } },
-  },
-  {
-    id: evidenceId("e-willow-demand-stale"),
-    cemeteryId: cemeteryId("cemetery-willow-quay"),
-    subject: "demand",
-    observation: "An older, single fictional demand observation is retained for audit history.",
-    source: source("willow-demand-stale", "2024-01-01"),
-    verification: "unverified",
-    corroboratingEvidenceIds: [],
-    contradictedByEvidenceIds: [],
-    facts: { demandSignal: "weak" },
+    id: evidenceId("e-willow-demand-stale"), cemeteryId: cemeteryId("cemetery-willow-quay"), subject: "demand",
+    observation: "An old, unverified fictional demand observation is retained for audit history.", source: source("willow-demand-stale", "2024-01-01"), verification: "unverified",
+    corroboratingEvidenceIds: [], contradictedByEvidenceIds: [], facts: { demandSignal: "weak" },
   },
 ];
 
 export const DEMO_SERVICE_AREAS: readonly CemeteryCountyServiceArea[] = [
-  {
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    countyId: countyId("county-flintmere"),
-    coverageType: "primary",
-    evidenceIds: [evidenceId("e-holloway-flintmere")],
-  },
-  {
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    countyId: countyId("county-harrowbay"),
-    coverageType: "secondary",
-    evidenceIds: [evidenceId("e-holloway-harrowbay")],
-  },
-  {
-    cemeteryId: cemeteryId("cemetery-cedar-vale"),
-    countyId: countyId("county-harrowbay"),
-    coverageType: "primary",
-    evidenceIds: [],
-  },
-  {
-    cemeteryId: cemeteryId("cemetery-northgate"),
-    countyId: countyId("county-cindernook"),
-    coverageType: "primary",
-    evidenceIds: [],
-  },
-  {
-    cemeteryId: cemeteryId("cemetery-willow-quay"),
-    countyId: countyId("county-valebridge"),
-    coverageType: "primary",
-    evidenceIds: [],
-  },
+  { cemeteryId: cemeteryId("cemetery-holloway"), countyId: countyId("county-flintmere"), coverageType: "primary", evidenceIds: [evidenceId("e-holloway-flintmere")] },
+  { cemeteryId: cemeteryId("cemetery-holloway"), countyId: countyId("county-harrowbay"), coverageType: "secondary", evidenceIds: [evidenceId("e-holloway-harrowbay")] },
+  { cemeteryId: cemeteryId("cemetery-cedar-vale"), countyId: countyId("county-harrowbay"), coverageType: "primary", evidenceIds: [] },
+  { cemeteryId: cemeteryId("cemetery-northgate"), countyId: countyId("county-cindernook"), coverageType: "primary", evidenceIds: [] },
+  { cemeteryId: cemeteryId("cemetery-willow-quay"), countyId: countyId("county-valebridge"), coverageType: "primary", evidenceIds: [] },
 ];
 
 const BASELINE_RULES: readonly CemeteryRule[] = [
-  { field: "transfer_eligibility", operator: "equals", value: "eligible" },
-  { field: "county_coverage", operator: "exists", value: true },
-  { field: "inventory_access", operator: "gte", value: DEMO_POLICY.minimumAccessCoverage },
-  { field: "demand_signal", operator: "exists", value: true },
+  { field: "access_policy", operator: "gte", value: DEMO_POLICY.minimumAccessCoverage },
+  { field: "demand_policy", operator: "exists", value: true },
+  { field: "service_area", operator: "exists", value: true },
 ];
-
-function ruleVersion(cemetery: CemeteryId): CemeteryRuleVersion {
-  const draft: Omit<CemeteryRuleVersion, "immutableHash"> = {
-    id: `rule-${cemetery}-v1` as CemeteryRuleVersion["id"],
-    cemeteryId: cemetery,
-    version: 1,
-    rules: BASELINE_RULES,
-    effectiveAt: DEMO_DATE,
-  };
-  return { ...draft, immutableHash: hashRuleVersion(draft) };
-}
-
-export const DEMO_RULE_VERSIONS: readonly CemeteryRuleVersion[] = DEMO_CEMETERIES.map((cemetery) => ruleVersion(cemetery.id));
-
-function criteriaFor(caseIdentifier: TransferCaseId): CriteriaVersion {
-  const version = 1;
-  const criteriaHash = hashCriteriaVersion({ caseId: caseIdentifier, version, rules: BASELINE_RULES });
-  return {
-    id: `criteria-${criteriaHash}` as CriteriaVersion["id"],
-    caseId: caseIdentifier,
-    version,
-    rules: BASELINE_RULES,
-    createdAt: DEMO_DATE,
-    criteriaHash,
-  };
-}
 
 const HOLLOWAY_CASE_ID = caseId("case-flintmere-holloway");
 const CEDAR_CASE_ID = caseId("case-harrowbay-cedar");
 const NORTHGATE_CASE_ID = caseId("case-cindernook-northgate");
 const WILLOW_CASE_ID = caseId("case-valebridge-willow");
 
-export const DEMO_CRITERIA: readonly CriteriaVersion[] = [
-  criteriaFor(HOLLOWAY_CASE_ID),
-  criteriaFor(CEDAR_CASE_ID),
-  criteriaFor(NORTHGATE_CASE_ID),
-  criteriaFor(WILLOW_CASE_ID),
-];
+export interface DemoFixtureSet {
+  counties: readonly County[];
+  cemeteries: readonly Cemetery[];
+  evidence: readonly EvidenceRecord[];
+  serviceAreas: readonly CemeteryCountyServiceArea[];
+  ruleVersions: readonly CemeteryRuleVersion[];
+  scopeVersions: readonly CountyRosterScopeVersion[];
+  criteria: readonly CriteriaVersion[];
+  rosters: readonly Roster[];
+  cases: readonly TransferCase[];
+  outreachAttempts: readonly OutreachAttempt[];
+  approvedAmendment: CriteriaVersion;
+}
 
-function caseFixture(
-  id: TransferCaseId,
-  countyIdValue: CountyId,
-  cemetery: CemeteryId,
-  stage: TransferCase["stage"],
-): TransferCase {
-  const gateResults = evaluateQualificationGates(cemetery, DEMO_EVIDENCE, DEMO_POLICY);
-  const criteria = DEMO_CRITERIA.find((item) => item.caseId === id);
-  if (!criteria) throw new Error("Fixture criteria missing.");
+async function createRuleVersion(cemetery: CemeteryId): Promise<CemeteryRuleVersion> {
+  const draft: Omit<CemeteryRuleVersion, "immutableHash"> = {
+    id: `rule-${cemetery}-v1` as CemeteryRuleVersion["id"], cemeteryId: cemetery, version: 1, rules: BASELINE_RULES, effectiveAt: DEMO_DATE,
+  };
+  return { ...draft, immutableHash: await hashRuleVersion(draft) };
+}
+
+async function createScopeVersion(county: County): Promise<CountyRosterScopeVersion> {
+  const draft: Omit<CountyRosterScopeVersion, "immutableHash"> = {
+    id: `scope-${county.demoCode}-v1` as CountyRosterScopeVersion["id"], countyId: county.id, version: 1,
+    registryName: `${county.label} fictional registry`, registryCutoffAt: DEMO_DATE,
+  };
+  return { ...draft, immutableHash: await hashScopeVersion(draft) };
+}
+
+async function createCriteria(caseIdentifier: TransferCaseId): Promise<CriteriaVersion> {
+  const version = 1;
+  const criteriaHash = await hashCriteriaVersion({ caseId: caseIdentifier, version, rules: BASELINE_RULES });
+  return { id: `criteria-${criteriaHash}` as CriteriaVersion["id"], caseId: caseIdentifier, version, rules: BASELINE_RULES, createdAt: DEMO_DATE, criteriaHash };
+}
+
+function valueFor<T>(value: T | undefined, label: string): T {
+  if (value === undefined) throw new Error(`Fixture value missing: ${label}`);
+  return value;
+}
+
+function makeCase(input: {
+  id: TransferCaseId;
+  countyId: CountyId;
+  cemeteryId: CemeteryId;
+  stage: TransferCase["stage"];
+  roster: Roster;
+  criteria: CriteriaVersion;
+}): TransferCase {
+  const gateResults = evaluateQualificationGates({ countyId: input.countyId, cemeteryId: input.cemeteryId, roster: input.roster, evidence: DEMO_EVIDENCE, policy: DEMO_POLICY });
   return {
-    id,
-    countyId: countyIdValue,
-    stage,
-    candidateCemeteryIds: [cemetery],
-    criteriaVersionId: criteria.id,
-    gateResults,
-    blockers: blockersForGates(gateResults, DEMO_DATE),
+    id: input.id, countyId: input.countyId, stage: input.stage, candidateCemeteryIds: [input.cemeteryId], criteriaVersionId: input.criteria.id,
+    gateResults, blockers: blockersForGates(gateResults, DEMO_DATE),
   };
 }
 
-/** Four deterministic cases cover pass, legal, access-unknown, and demand-stale paths. */
-export const DEMO_CASES: readonly TransferCase[] = [
-  caseFixture(HOLLOWAY_CASE_ID, countyId("county-flintmere"), cemeteryId("cemetery-holloway"), "ready_for_outreach"),
-  caseFixture(CEDAR_CASE_ID, countyId("county-harrowbay"), cemeteryId("cemetery-cedar-vale"), "qualifying"),
-  caseFixture(NORTHGATE_CASE_ID, countyId("county-cindernook"), cemeteryId("cemetery-northgate"), "qualifying"),
-  caseFixture(WILLOW_CASE_ID, countyId("county-valebridge"), cemeteryId("cemetery-willow-quay"), "qualifying"),
-];
-
-const hollowayCriteria = DEMO_CRITERIA[0];
-const hollowayGates = DEMO_CASES[0].gateResults;
-const hollowayRuleVersion = DEMO_RULE_VERSIONS.find(
-  (version) => version.cemeteryId === cemeteryId("cemetery-holloway"),
-);
-if (!hollowayRuleVersion) throw new Error("Fixture rule version missing.");
-
-/** Historical roster is locked before the seed outreach attempt. */
-export const DEMO_LOCKED_ROSTER: Roster = lockRosterForOutreach(
-  deriveRoster({
-    caseId: HOLLOWAY_CASE_ID,
-    criteria: hollowayCriteria,
-    generatedAt: DEMO_DATE,
-    evidenceCutoffAt: DEMO_DATE,
-    candidates: [
-      {
-        cemeteryId: cemeteryId("cemetery-holloway"),
-        ruleVersionId: hollowayRuleVersion.id,
-        gateResults: hollowayGates,
-      },
-    ],
-  }),
-  DEMO_DATE,
-);
-
-export const DEMO_OUTREACH_ATTEMPTS: readonly OutreachAttempt[] = [
-  {
-    id: "outreach-holloway-1" as OutreachAttempt["id"],
-    caseId: HOLLOWAY_CASE_ID,
-    rosterId: DEMO_LOCKED_ROSTER.id,
-    cemeteryId: cemeteryId("cemetery-holloway"),
-    initiatedAt: DEMO_DATE,
-    channel: "email",
-    status: "attempted",
-  },
-];
-
-/** Shows the only permissible post-outreach change path: immutable, approved amendment. */
-export const DEMO_APPROVED_AMENDMENT = createCriteriaAmendment({
-  previous: hollowayCriteria,
-  rules: BASELINE_RULES,
-  reason: "Illustrative post-outreach review.",
-  hasOutreach: true,
-  approvedByComplianceAt: DEMO_DATE,
-  createdAt: DEMO_DATE,
-});
+/**
+ * Async because all scope, criteria, and roster fingerprints are SHA-256 values.
+ * Importers must build this explicit fixture set rather than rely on mutable module state.
+ */
+export async function buildDemoFixtures(): Promise<DemoFixtureSet> {
+  const [ruleVersions, scopeVersions, criteria] = await Promise.all([
+    Promise.all(DEMO_CEMETERIES.map((cemetery) => createRuleVersion(cemetery.id))),
+    Promise.all(DEMO_COUNTIES.map(createScopeVersion)),
+    Promise.all([createCriteria(HOLLOWAY_CASE_ID), createCriteria(CEDAR_CASE_ID), createCriteria(NORTHGATE_CASE_ID), createCriteria(WILLOW_CASE_ID)]),
+  ]);
+  const registryEntryByCounty = new Map<CountyId, readonly Roster["entries"]>([
+    [countyId("county-flintmere"), [{ cemeteryId: cemeteryId("cemetery-holloway"), registryEvidenceIds: [evidenceId("e-holloway-flintmere")] }]],
+    [countyId("county-harrowbay"), [{ cemeteryId: cemeteryId("cemetery-cedar-vale"), registryEvidenceIds: [] }]],
+    [countyId("county-cindernook"), [{ cemeteryId: cemeteryId("cemetery-northgate"), registryEvidenceIds: [] }]],
+    [countyId("county-valebridge"), [{ cemeteryId: cemeteryId("cemetery-willow-quay"), registryEvidenceIds: [] }]],
+  ]);
+  const rosters = await Promise.all(scopeVersions.map(async (scope) =>
+    lockRosterForOutreach(await deriveRoster({
+      countyId: scope.countyId, scope, generatedAt: DEMO_DATE,
+      registryEntries: valueFor(registryEntryByCounty.get(scope.countyId), scope.countyId),
+    }), DEMO_DATE),
+  ));
+  const rosterFor = (county: CountyId) => valueFor(rosters.find((roster) => roster.countyId === county), county);
+  const criteriaFor = (id: TransferCaseId) => valueFor(criteria.find((item) => item.caseId === id), id);
+  const cases: readonly TransferCase[] = [
+    makeCase({ id: HOLLOWAY_CASE_ID, countyId: countyId("county-flintmere"), cemeteryId: cemeteryId("cemetery-holloway"), stage: "ready_for_outreach", roster: rosterFor(countyId("county-flintmere")), criteria: criteriaFor(HOLLOWAY_CASE_ID) }),
+    makeCase({ id: CEDAR_CASE_ID, countyId: countyId("county-harrowbay"), cemeteryId: cemeteryId("cemetery-cedar-vale"), stage: "qualifying", roster: rosterFor(countyId("county-harrowbay")), criteria: criteriaFor(CEDAR_CASE_ID) }),
+    makeCase({ id: NORTHGATE_CASE_ID, countyId: countyId("county-cindernook"), cemeteryId: cemeteryId("cemetery-northgate"), stage: "qualifying", roster: rosterFor(countyId("county-cindernook")), criteria: criteriaFor(NORTHGATE_CASE_ID) }),
+    makeCase({ id: WILLOW_CASE_ID, countyId: countyId("county-valebridge"), cemeteryId: cemeteryId("cemetery-willow-quay"), stage: "qualifying", roster: rosterFor(countyId("county-valebridge")), criteria: criteriaFor(WILLOW_CASE_ID) }),
+  ];
+  const approvedAmendment = await createCriteriaAmendment({
+    previous: criteriaFor(HOLLOWAY_CASE_ID), rules: BASELINE_RULES, reason: "Illustrative post-outreach review.", requesterId: "researcher-fixture",
+    hasOutreach: true, approval: { approverId: "compliance-fixture", rationale: "Independent review confirms the amendment.", approvedAt: DEMO_DATE }, createdAt: DEMO_DATE,
+  });
+  return {
+    counties: DEMO_COUNTIES, cemeteries: DEMO_CEMETERIES, evidence: DEMO_EVIDENCE, serviceAreas: DEMO_SERVICE_AREAS,
+    ruleVersions, scopeVersions, criteria, rosters, cases,
+    outreachAttempts: [{ id: "outreach-holloway-1" as OutreachAttempt["id"], caseId: HOLLOWAY_CASE_ID, rosterId: rosterFor(countyId("county-flintmere")).id, cemeteryId: cemeteryId("cemetery-holloway"), initiatedAt: DEMO_DATE, channel: "email", status: "attempted" }],
+    approvedAmendment,
+  };
+}
 
 export const DEMO_SCENARIOS = {
-  fullyQualified: "Flintmere: all three gates pass and a roster is locked before outreach.",
-  legalConflict: "Harrowbay: a current restrictive observation blocks a conflicting older positive observation.",
-  unknownAccess: "Cindernook: 15/100 confirmed access fails because 85 unknown units count against coverage.",
-  staleDemand: "Valebridge: one old unverified demand observation is insufficient.",
+  fullyQualified: "Flintmere: registry scope is locked; legal, aggregate access, and demand pass.",
+  legalConflict: "Harrowbay: required_not_held is a county legal disqualification, independent of cemetery policy.",
+  unknownAccess: "Cindernook: unknown access remains in the locked roster denominator and blocks the threshold.",
+  staleDemand: "Valebridge: a licensing exemption has a written basis, but stale demand remains insufficient.",
 } as const;
 
-/** Guard used by the demo build and its verification script. */
 export function validateDemoFixtures(): void {
   if (DEMO_COUNTIES.length !== 4 || DEMO_COUNTIES.some((county) => !county.fictional || !county.demoCode.startsWith("F-"))) {
     throw new Error("Demo must contain exactly four fictional counties with F- codes.");
   }
-  if (DEMO_CEMETERIES.some((cemetery) => !cemetery.fictional)) {
-    throw new Error("Demo cemetery fixtures must be fictional.");
-  }
-  if (DEMO_EVIDENCE.some((record) => !record.source.url.includes("example.test"))) {
-    throw new Error("Demo evidence must not use a live or real source.");
-  }
+  if (DEMO_CEMETERIES.some((cemetery) => !cemetery.fictional)) throw new Error("Demo cemetery fixtures must be fictional.");
+  if (DEMO_EVIDENCE.some((record) => !record.source.url.includes("example.test"))) throw new Error("Demo evidence must not use a live or real source.");
 }
