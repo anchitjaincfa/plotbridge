@@ -1,5 +1,6 @@
 import Workbench, { type DemoScenario } from "../components/workbench";
 import { buildDemoFixtures, DEMO_POLICY } from "../lib/fixtures";
+import type { EvidenceId } from "../lib/domain";
 import { computeEvidenceConfidence } from "../lib/qualification";
 
 export const runtime = "nodejs";
@@ -8,8 +9,9 @@ export const dynamic = "force-dynamic";
 const labelForGate = (gate: "legal" | "access" | "demand") =>
   ({ legal: "Legal position", access: "Registry access", demand: "Demand evidence" })[gate];
 
-const stateForGate = (status: "pass" | "block", reason: string): "green" | "amber" | "red" => {
+const stateForGate = (status: "pass" | "watch" | "block", reason: string): "green" | "amber" | "red" => {
   if (status === "pass") return "green";
+  if (status === "watch") return "amber";
   if (reason.includes("not held") || reason.includes("contradict")) return "red";
   return "amber";
 };
@@ -43,7 +45,7 @@ export default async function Home() {
     const decision: DemoScenario["decision"] = allPass ? "Qualified" : legalDisqualified ? "Ineligible" : "Researching";
     const style: DemoScenario["style"] = allPass ? "qualified" : legalDisqualified ? "suspended" : "researching";
 
-    const evidenceGateById = new Map<string, string>();
+    const evidenceGateById = new Map<EvidenceId, "legal" | "access" | "demand">();
     for (const gate of caseRecord.gateResults) {
       for (const evidenceId of gate.evidenceIds) evidenceGateById.set(evidenceId, gate.gate);
     }
