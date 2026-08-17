@@ -4,7 +4,7 @@ import type {
   Roster, SourceReference, TransferCase, TransferCaseId,
 } from "./domain";
 import {
-  blockersForGates, createCriteriaAmendment, createInitialPolicy, createPolicyAmendment, deriveRoster, evaluateQualificationGates,
+  createCriteriaAmendment, createInitialPolicy, createPolicyAmendment, deriveRoster,
   hashCriteriaVersion, hashRuleVersion, hashScopeVersion, lockRosterForOutreach,
 } from "./qualification";
 
@@ -129,9 +129,9 @@ export async function buildDemoFixtures(): Promise<DemoFixtureSet> {
   const rosterFor = (county: CountyId) => required(rosters.find((item) => item.countyId === county), county);
   const scopeFor = (county: CountyId) => required(scopeVersions.find((item) => item.countyId === county), county);
   const criteriaFor = (id: TransferCaseId) => required(criteriaVersions.find((item) => item.caseId === id), id);
-  const cases = await Promise.all(CASES.map(async (item) => {
-    const gateResults = await evaluateQualificationGates({ countyId: item.countyId, roster: rosterFor(item.countyId), scope: scopeFor(item.countyId), evidence: DEMO_EVIDENCE, policy });
-    return { id: item.id, countyId: item.countyId, stage: item.stage, candidateCemeteryIds: [item.cemeteryId], criteriaVersionId: criteriaFor(item.id).id, gateResults, blockers: blockersForGates(gateResults, DEMO_DATE) } satisfies TransferCase;
+  // Cases persist only durable workflow state. Every caller derives gates from the current commitment, policy, evidence, and reference date.
+  const cases: readonly TransferCase[] = CASES.map((item) => ({
+    id: item.id, countyId: item.countyId, stage: item.stage, candidateCemeteryIds: [item.cemeteryId], criteriaVersionId: criteriaFor(item.id).id,
   }));
   const outreachAttempts: readonly OutreachAttempt[] = [{ id: "outreach-holloway-1" as OutreachAttempt["id"], caseId: CASES[0].id, rosterId: rosterFor(countyId("county-flintmere")).id, cemeteryId: cemeteryId("cemetery-holloway"), initiatedAt: DEMO_DATE, channel: "email", status: "attempted" }];
   const policyAmendment = await createPolicyAmendment({ previous: policy, thresholds: { ...DEMO_THRESHOLDS, minimumInventoryWeightedAccessCoverage: 0.65 }, referenceDate: DEMO_DATE, effectiveAt: DEMO_DATE, reason: "Illustrative locked-roster policy review.", requesterId: "researcher-fixture", roster: rosterFor(countyId("county-flintmere")), outreachAttempts, approval: { approverId: "compliance-fixture", rationale: "Independent review of fixture threshold change.", approvedAt: DEMO_DATE } });
