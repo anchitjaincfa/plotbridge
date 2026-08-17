@@ -147,7 +147,8 @@ export interface CaseBlocker {
 }
 export interface ComplianceApproval { approverId: string; rationale: string; approvedAt: ISODate; }
 export interface CriteriaVersion { id: CriteriaVersionId; caseId: TransferCaseId; version: number; rules: readonly CemeteryRule[]; createdAt: ISODate; criteriaHash: string; parentId?: CriteriaVersionId; amendmentReason?: string; approval?: ComplianceApproval; }
-export interface TransferCase { id: TransferCaseId; countyId: CountyId; stage: CaseStage; candidateCemeteryIds: readonly CemeteryId[]; criteriaVersionId: CriteriaVersionId; gateResults: readonly GateResult[]; blockers: readonly CaseBlocker[]; }
+/** Case stores durable workflow facts only. Gates and blockers are always freshly derived. */
+export interface TransferCase { id: TransferCaseId; countyId: CountyId; stage: CaseStage; candidateCemeteryIds: readonly CemeteryId[]; criteriaVersionId: CriteriaVersionId; }
 
 /** Registry membership only; county is repeated here to make cross-county substitution rejectable. */
 export interface RosterEntry { cemeteryId: CemeteryId; countyId: CountyId; registryEvidenceIds: readonly EvidenceId[]; }
