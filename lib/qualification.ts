@@ -258,13 +258,15 @@ export async function assessCountyInventory(input: { roster: Roster; scope: Coun
       continue;
     }
     const inventory = chosen.facts.inventory;
-    if (!inventory || inventory.reportedUnits === null || inventory.confirmedUnits === null) {
+    const reportedUnits = inventory?.reportedUnits ?? null;
+    const confirmedUnits = inventory?.confirmedUnits ?? null;
+    if (reportedUnits === null || confirmedUnits === null) {
       reasonCodes.push("ACCESS_INVENTORY_MISSING");
       continue;
     }
     selected.push(chosen);
-    const reported = inventory.reportedUnits;
-    const confirmed = Math.min(reported, Math.max(0, inventory.confirmedUnits));
+    const reported = reportedUnits;
+    const confirmed = Math.min(reported, Math.max(0, confirmedUnits));
     totalReportedUnits += reported;
     if (chosen.facts.accessDisposition !== "prohibited") {
       confirmedPermittedUnits += confirmed;
