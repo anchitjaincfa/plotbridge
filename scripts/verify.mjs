@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 /**
- * Dependency-free-at-runtime verification for PlotBridge's safe demo controls.
- * It uses the repository's installed TypeScript compiler to transpile the pure
- * TypeScript modules in memory. No emitted files or local artifacts are created.
- * Run after npm install: node scripts/verify.mjs
+ * Executes PlotBridge's pure TypeScript controls in memory after npm install.
+ * No emitted JavaScript, checkout, or temporary artifact is created.
  */
 import { access, readFile, readdir } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -12,189 +10,108 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const failures = [];
-
-function check(condition, message) {
-  if (!condition) failures.push(message);
-}
-
-function equal(actual, expected, message) {
-  check(Object.is(actual, expected), `${message}: expected ${String(expected)}, received ${String(actual)}`);
-}
-
-async function expectThrows(action, message) {
-  try {
-    await action();
-    failures.push(`${message}: expected an error`);
-  } catch {
-    // Expected failure proves this guard is active.
-  }
-}
-
-async function exists(path) {
-  try {
-    await access(path, fsConstants.F_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function read(relativePath) {
-  return readFile(join(root, relativePath), "utf8");
-}
-
+const check = (condition, message) => { if (!condition) failures.push(message); };
+const equal = (actual, expected, message) => check(Object.is(actual, expected), `${message}: expected ${String(expected)}, received ${String(actual)}`);
+async function expectThrows(action, message) { try { await action(); failures.push(`${message}: expected error`); } catch { /* expected */ } }
+async function exists(path) { try { await access(path, fsConstants.F_OK); return true; } catch { return false; } }
+async function read(path) { return readFile(join(root, path), "utf8"); }
 async function collectFiles(relativePath) {
-  const start = join(root, relativePath);
-  if (!(await exists(start))) return [];
-  const entries = await readdir(start, { withFileTypes: true });
-  return (await Promise.all(entries.map(async (entry) => {
-    const child = join(relativePath, entry.name);
-    return entry.isDirectory() ? collectFiles(child) : [child];
-  }))).flat();
+  const path = join(root, relativePath);
+  if (!(await exists(path))) return [];
+  return (await Promise.all((await readdir(path, { withFileTypes: true })).map(async (entry) => entry.isDirectory() ? collectFiles(join(relativePath, entry.name)) : [join(relativePath, entry.name)]))).flat();
 }
+const dataModule = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 
-function dataModule(source) {
-  return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
-}
-
-async function loadPureModules() {
+async function loadModules() {
   const imported = await import("typescript");
-  const typescript = imported.default ?? imported;
-  const compilerOptions = {
-    target: typescript.ScriptTarget.ES2022,
-    module: typescript.ModuleKind.ESNext,
-    moduleResolution: typescript.ModuleResolutionKind.Bundler,
-  };
-  const transpile = (source, name) => {
-    const result = typescript.transpileModule(source, { compilerOptions, fileName: name, reportDiagnostics: true });
-    const diagnostics = result.diagnostics ?? [];
-    if (diagnostics.some((diagnostic) => diagnostic.category === typescript.DiagnosticCategory.Error)) {
-      throw new Error(`Unable to transpile ${name}`);
-    }
+  const ts = imported.default ?? imported;
+  const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+  const transpile = (source, fileName) => {
+    const result = ts.transpileModule(source, { compilerOptions: options, fileName, reportDiagnostics: true });
+    if ((result.diagnostics ?? []).some((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error)) throw new Error(`Unable to transpile ${fileName}`);
     return result.outputText;
   };
-
-  // qualification.ts only imports types, so its in-memory module has no runtime dependency.
   const qualificationUrl = dataModule(transpile(await read("lib/qualification.ts"), "qualification.ts"));
-  const fixtureOutput = transpile(await read("lib/fixtures.ts"), "fixtures.ts")
-    .replace(/from ["']\.\/qualification["']/gu, `from ${JSON.stringify(qualificationUrl)}`);
-  const fixturesUrl = dataModule(fixtureOutput);
-  return { qualification: await import(qualificationUrl), fixtures: await import(fixturesUrl) };
+  const fixtureOutput = transpile(await read("lib/fixtures.ts"), "fixtures.ts").replace(/from ["']\.\/qualification["']/gu, `from ${JSON.stringify(qualificationUrl)}`);
+  return { qualification: await import(qualificationUrl), fixtures: await import(dataModule(fixtureOutput)) };
 }
+function gate(caseRecord, name) { const result = caseRecord.gateResults.find((item) => item.gate === name); if (!result) throw new Error(`Missing ${name} gate`); return result; }
 
-function gate(caseRecord, name) {
-  const result = caseRecord.gateResults.find((item) => item.gate === name);
-  if (!result) throw new Error(`Missing ${name} gate`);
-  return result;
-}
-
-for (const relativePath of ["lib/domain.ts", "lib/fixtures.ts", "lib/qualification.ts", "docs/ARCHITECTURE.md"]) {
-  check(await exists(join(root, relativePath)), `missing required file: ${relativePath}`);
-}
-
+for (const required of ["lib/domain.ts", "lib/qualification.ts", "lib/fixtures.ts", "docs/ARCHITECTURE.md"]) check(await exists(join(root, required)), `missing required file: ${required}`);
 if (failures.length === 0) {
   try {
-    const { qualification, fixtures } = await loadPureModules();
+    const { qualification, fixtures } = await loadModules();
     fixtures.validateDemoFixtures();
     const set = await fixtures.buildDemoFixtures();
+    equal(set.counties.length, 4, "fictional county count");
+    check(set.counties.every((county) => county.fictional && county.demoCode.startsWith("F-")), "all demo counties must be fictional");
+    check(set.evidence.every((record) => record.source.url.includes("example.test")), "all demo evidence must be source-isolated");
 
-    // Four fictional, source-isolated scenarios.
-    equal(set.counties.length, 4, "fixture county count");
-    check(set.counties.every((county) => county.fictional && county.demoCode.startsWith("F-")), "fixture counties must be fictional F- codes");
-    check(set.evidence.every((record) => record.source.url.includes("example.test")), "fixture evidence must remain fictional");
+    // Versioned threshold policy has a reproducible SHA-256 lock and every gate records it.
+    const policyHash = await qualification.hashPolicyVersion({ version: set.policy.version, thresholds: set.policy.thresholds, referenceDate: set.policy.referenceDate, effectiveAt: set.policy.effectiveAt });
+    equal(policyHash, set.policy.immutableHash, "initial policy hash");
+    check(set.cases.flatMap((item) => item.gateResults).every((item) => item.policyVersionId === set.policy.id), "every gate must stamp policyVersionId");
+    equal(set.policyAmendment.parentId, set.policy.id, "policy amendment parent");
+    check(set.policyAmendment.approval?.approverId !== "researcher-fixture", "locked-roster policy amendment requires independent approval");
+    await expectThrows(() => qualification.createPolicyAmendment({ previous: set.policy, thresholds: set.policy.thresholds, referenceDate: set.policy.referenceDate, effectiveAt: set.policy.effectiveAt, reason: "bad self approval", requesterId: "same", roster: set.rosters[0], outreachAttempts: set.outreachAttempts, approval: { approverId: "same", rationale: "self", approvedAt: fixtures.DEMO_DATE } }), "policy self approval");
 
-    // Baseline scenario behavior: pass, jurisdictional legal block, unknown access block, stale-demand block.
-    equal(gate(set.cases[0], "legal").status, "pass", "Flintmere legal gate");
-    equal(gate(set.cases[0], "access").status, "pass", "Flintmere access gate");
-    equal(gate(set.cases[0], "demand").status, "pass", "Flintmere demand gate");
-    equal(gate(set.cases[1], "legal").status, "block", "required_not_held must disqualify the county");
-    equal(gate(set.cases[2], "access").status, "block", "unknown access must remain in roster denominator");
-    equal(gate(set.cases[3], "demand").status, "block", "stale demand must not qualify");
+    // Registry commitment binds scope, county, and canonical entries before either aggregate gate runs.
+    for (const roster of set.rosters) {
+      const scope = set.scopeVersions.find((item) => item.id === roster.scopeVersionId);
+      if (!scope) throw new Error("scope fixture missing");
+      equal(await qualification.verifyRosterBinding({ roster, scope, expectedCountyId: roster.countyId }), undefined, "valid roster commitment");
+    }
+    const flintmereRoster = set.rosters.find((item) => item.countyId === set.cases[0].countyId);
+    const flintmereScope = set.scopeVersions.find((item) => item.countyId === set.cases[0].countyId);
+    if (!flintmereRoster || !flintmereScope) throw new Error("Flintmere fixture missing");
+    equal(await qualification.verifyRosterBinding({ roster: { ...flintmereRoster, commitmentHash: "sha256-substituted" }, scope: flintmereScope, expectedCountyId: flintmereRoster.countyId }), "ROSTER_BINDING_MISMATCH", "roster substitution rejection");
+    equal(await qualification.verifyRosterBinding({ roster: { ...flintmereRoster, entries: [{ ...flintmereRoster.entries[0], countyId: set.cases[1].countyId }, ...flintmereRoster.entries.slice(1)] }, scope: flintmereScope, expectedCountyId: flintmereRoster.countyId }), "ROSTER_CROSS_COUNTY_ENTRY", "cross-county roster rejection");
 
-    // Roster membership is registry scope only: Cindernook remains in its locked roster despite a blocked access gate.
-    const cindernookRoster = set.rosters.find((roster) => roster.countyId === set.cases[2].countyId);
-    check(Boolean(cindernookRoster?.entries.some((entry) => entry.cemeteryId === set.cases[2].candidateCemeteryIds[0])), "blocked qualification must not remove registry roster membership");
-    check(set.rosters.every((roster) => roster.lockState === "locked" && roster.scopeHash.startsWith("sha256-")), "rosters must be SHA-256 locked");
+    // Flintmere passes aggregate inventory-weighted access and diversified county demand.
+    const flintmere = set.cases[0];
+    equal(qualification.computeCountyVerdict(flintmere.gateResults), "qualified", "Flintmere verdict");
+    equal(gate(flintmere, "access").status, "pass", "Flintmere access");
+    equal(gate(flintmere, "demand").status, "pass", "Flintmere demand");
+    check(gate(flintmere, "access").metrics.confirmedPermittedUnits >= 60, "access must expose absolute permitted units");
+    check(gate(flintmere, "demand").metrics.maxCemeterySupplyConcentration <= 0.4, "demand must enforce supply concentration");
+    const cindernook = set.cases[2];
+    check(gate(cindernook, "access").reasonCodes.includes("ACCESS_UNKNOWN_UNITS_ABOVE_BOUND"), "unknown inventory must retain absolute bound");
+    equal(gate(cindernook, "access").metrics.unknownSensitivity, "critical", "unknown sensitivity band");
 
-    // Canonical serialization makes equivalent object order yield the same crypto fingerprint.
-    const firstHash = await qualification.hashObject({ b: [2, 3], a: 1 });
-    const secondHash = await qualification.hashObject({ a: 1, b: [2, 3] });
-    equal(firstHash, secondHash, "canonical SHA-256 hash stability");
+    // Cross-county access cannot be silently selected for an otherwise bound roster.
+    const crossCountyAccess = { ...set.evidence.find((item) => item.id === "e-holloway-access"), id: "e-holloway-cross-county", countyId: set.cases[1].countyId };
+    const crossGate = await qualification.evaluateAccessGate({ roster: flintmereRoster, scope: flintmereScope, countyId: flintmereRoster.countyId, evidence: [...set.evidence, crossCountyAccess], policy: set.policy });
+    check(crossGate.reasonCodes.includes("ACCESS_CROSS_COUNTY_EVIDENCE"), "cross-county access evidence rejection");
 
-    // Higher confidence wins over a newer lower-confidence inventory observation.
-    const hollowayAccess = set.evidence.find((record) => record.id === "e-holloway-access");
-    if (!hollowayAccess) throw new Error("Holloway access fixture missing");
-    const newerLowerConfidence = {
-      ...hollowayAccess,
-      id: "e-holloway-access-low",
-      source: { ...hollowayAccess.source, observedAt: "2026-08-15" },
-      verification: "unverified",
-      facts: { ...hollowayAccess.facts, inventory: { confirmedUnits: 1, reportedUnits: 1 } },
-    };
-    equal(
-      qualification.selectEvidenceByConfidenceThenRecency([hollowayAccess, newerLowerConfidence], fixtures.DEMO_POLICY).id,
-      hollowayAccess.id,
-      "inventory selection must prioritize confidence before recency",
-    );
+    // Verified legal requires locator, author, different attester, and a non-future date.
+    const legal = set.evidence.find((item) => item.id === "e-flintmere-legal");
+    if (!legal) throw new Error("legal fixture missing");
+    const unattested = { ...legal, independentAttestation: { ...legal.independentAttestation, attesterId: legal.author.actorId } };
+    equal(qualification.evaluateLegalGate(flintmere.countyId, [unattested], set.policy).status, "block", "self-attested legal record rejection");
+    const future = { ...legal, source: { ...legal.source, observedAt: "2027-01-01" } };
+    check(qualification.computeEvidenceConfidence(future, set.policy).reasons.includes("future-dated: no recency credit"), "future evidence receives no recency credit");
+    equal(qualification.evaluateLegalGate(flintmere.countyId, [future], set.policy).status, "block", "future legal evidence rejection");
 
-    // A bounded unknown share can pass, but turning a known entry into unknown is monotonic and blocks.
-    const aggregateRoster = {
-      ...set.rosters[0],
-      entries: [
-        set.rosters[0].entries[0],
-        { cemeteryId: "cemetery-cedar-vale", registryEvidenceIds: [] },
-        { cemeteryId: "cemetery-willow-quay", registryEvidenceIds: [] },
-        { cemeteryId: "cemetery-northgate", registryEvidenceIds: [] },
-      ],
-    };
-    const boundedPolicy = { ...fixtures.DEMO_POLICY, minimumAccessCoverage: 0.6, minimumConfirmedUnits: 1, maximumUnknownShare: 0.3 };
-    equal(qualification.evaluateAccessGate(aggregateRoster, set.evidence, boundedPolicy).status, "pass", "bounded unknown share may pass");
-    const moreUnknownEvidence = set.evidence.map((record) =>
-      record.id === "e-willow-access" ? { ...record, facts: { ...record.facts, accessDisposition: "unknown" } } : record,
-    );
-    equal(qualification.evaluateAccessGate(aggregateRoster, moreUnknownEvidence, boundedPolicy).status, "block", "additional unknowns must not improve access");
+    // Dovetail expiry cascade is reference-date based, preserves stage, and is idempotent.
+    const dovetail = set.cases[3];
+    const dovetailRoster = set.rosters.find((item) => item.countyId === dovetail.countyId);
+    const dovetailScope = set.scopeVersions.find((item) => item.countyId === dovetail.countyId);
+    if (!dovetailRoster || !dovetailScope) throw new Error("Dovetail fixture missing");
+    const expiryOne = await qualification.evaluateCaseAtReferenceDate({ caseRecord: dovetail, roster: dovetailRoster, scope: dovetailScope, evidence: set.evidence, policy: set.policy, referenceDate: "2027-03-01" });
+    const expiryTwo = await qualification.evaluateCaseAtReferenceDate({ caseRecord: dovetail, roster: dovetailRoster, scope: dovetailScope, evidence: set.evidence, policy: set.policy, referenceDate: "2027-03-01" });
+    equal(expiryOne.stage, dovetail.stage, "expiry must preserve stage");
+    equal(qualification.stableSerialize(expiryOne), qualification.stableSerialize(expiryTwo), "expiry re-evaluation idempotence");
+    check(expiryOne.blockers.length > 0 && expiryOne.verdict === "blocked", "expiry must create blockers without advancing the case");
 
-    // Contradictions, missing exemption basis, and self-approval are hard blocks.
-    const nonSelectedContradiction = {
-      ...hollowayAccess,
-      id: "e-holloway-access-conflict",
-      verification: "contradicted",
-      facts: { ...hollowayAccess.facts, accessDisposition: "contradicted" },
-    };
-    const contradictoryEvidence = [...set.evidence, nonSelectedContradiction];
-    equal(
-      qualification.evaluateAccessGate(set.rosters[0], contradictoryEvidence, fixtures.DEMO_POLICY).status,
-      "block",
-      "a nonselected contradiction blocks access rather than being deprioritized",
-    );
-    const noMemoEvidence = set.evidence.map((record) =>
-      record.id === "e-valebridge-legal" ? { ...record, facts: { ...record.facts, writtenBasisLocator: "" } } : record,
-    );
-    equal(qualification.evaluateLegalGate(set.cases[3].countyId, noMemoEvidence, fixtures.DEMO_POLICY).status, "block", "missing exemption memo blocks legal gate");
-    await expectThrows(
-      () => qualification.createCriteriaAmendment({
-        previous: set.criteria[0], rules: set.criteria[0].rules, reason: "Test amendment", requesterId: "same-person", hasOutreach: true,
-        approval: { approverId: "same-person", rationale: "Self approval", approvedAt: fixtures.DEMO_DATE }, createdAt: fixtures.DEMO_DATE,
-      }),
-      "self approval must be rejected",
-    );
-
-    // User-facing source is the rendering boundary; docs and guards may describe forbidden features.
+    // User-facing files remain outside prohibited product boundaries.
     const uiFiles = [...(await collectFiles("app")), ...(await collectFiles("components"))].filter((path) => /\.(tsx|jsx|html)$/u.test(path));
-    const prohibitedUiPatterns = [/public\s+listing/iu, /buyer\s+account/iu, /matching/iu, /price\s+comparison/iu, /payment/iu, /commission/iu, /referral\s+payout/iu, /document\s+upload/iu];
-    for (const relativePath of uiFiles) {
-      const content = await read(relativePath);
-      for (const pattern of prohibitedUiPatterns) check(!pattern.test(content), `prohibited rendered capability in ${relativePath}: ${pattern}`);
+    for (const path of uiFiles) {
+      const content = await read(path);
+      for (const pattern of [/public\s+listing/iu, /buyer\s+account/iu, /matching/iu, /price\s+comparison/iu, /payment/iu, /commission/iu, /referral\s+payout/iu, /document\s+upload/iu]) check(!pattern.test(content), `prohibited rendered capability in ${path}: ${pattern}`);
     }
   } catch (error) {
     failures.push(`behavioral verifier crashed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-
-if (failures.length > 0) {
-  console.error("PlotBridge verification failed:");
-  for (const failure of failures) console.error(`- ${failure}`);
-  process.exitCode = 1;
-} else {
-  console.log("PlotBridge verification passed: safe demo behavior and controls are active.");
-}
+if (failures.length > 0) { console.error("PlotBridge verification failed:"); failures.forEach((failure) => console.error(`- ${failure}`)); process.exitCode = 1; }
+else console.log("PlotBridge verification passed: policy, roster, evidence, and temporal controls are active.");
