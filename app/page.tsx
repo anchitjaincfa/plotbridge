@@ -61,7 +61,7 @@ export default async function Home() {
       }];
     });
 
-    const blockers = caseRecord.blockers.map((blocker) => ({
+    const blockers: DemoScenario["blockers"][number][] = caseRecord.blockers.map((blocker) => ({
       title: blocker.kind.replaceAll("_", " "),
       detail: caseRecord.gateResults.find((gate) => gate.evidenceIds.some((id) => blocker.evidenceIds.includes(id)))?.reasons.join(" ") ?? "The engine opened this blocker.",
       state: blocker.kind.includes("disqualified") || blocker.kind.includes("contradiction") ? "red" as const : "amber" as const,
@@ -86,7 +86,7 @@ export default async function Home() {
         ["Legal", legal.status],
         ["Access", access.status],
         ["Demand", demand.status],
-      ],
+      ] as readonly [string, string][],
       evidence,
       blockers,
     };
