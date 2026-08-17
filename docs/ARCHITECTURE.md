@@ -20,6 +20,7 @@ Hashes are cryptographic fingerprints, not signatures. They become tamper-eviden
 
 ## Guard rules
 
+- `TransferCase` persists only durable workflow fields. Gate results and blockers are never cached on the case; callers derive them fresh from the current committed roster, evidence, policy version, and reference date.
 - Roster derivation has no gate or case-criteria input. A blocked candidate stays in the registry roster.
 - A roster is locked before outreach. `verifyRosterBinding` recomputes the commitment hash and rejects substituted scope, county, or entries.
 - A cross-county roster entry cannot be derived. Cross-county access evidence blocks county access rather than being silently selected.
