@@ -91,7 +91,9 @@ export default async function Home() {
     const verdict = computeCountyVerdict(gates);
     const blockers = blockersForGates(gates, set.policy.referenceDate);
     const evidenceGateById = new Map<EvidenceId, GateResult["gate"]>();
-    for (const gate of gates) for (const evidenceId of gate.evidenceIds) evidenceGateById.set(evidenceId, gate.gate);
+    for (const gate of gates) for (const evidenceId of gate.evidenceIds) {
+      if (!evidenceGateById.has(evidenceId)) evidenceGateById.set(evidenceId, gate.gate);
+    }
 
     const evidence = [...evidenceGateById.entries()].flatMap(([evidenceId, gateName]) => {
       const record = evidenceById.get(evidenceId);
