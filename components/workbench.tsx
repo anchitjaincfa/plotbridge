@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 export type DemoScenario = {
   id: string;
@@ -16,13 +16,14 @@ export type DemoScenario = {
   blockers: { title: string; detail: string; state: "green" | "amber" | "red" }[];
 };
 
-function Pill({ state, children }: { state: "green" | "amber" | "red"; children: React.ReactNode }) {
+function Pill({ state, children }: { state: "green" | "amber" | "red"; children: ReactNode }) {
   return <span className={"pill " + state}>{children}</span>;
 }
 
 export default function Workbench({ scenarios }: { scenarios: readonly DemoScenario[] }) {
   const [selectedId, setSelectedId] = useState(scenarios[0]?.id ?? "");
   const [tab, setTab] = useState<"evidence" | "controls" | "cases">("evidence");
+  const controlPanelRef = useRef<HTMLDivElement>(null);
   const scenario = scenarios.find((item) => item.id === selectedId) ?? scenarios[0];
 
   if (!scenario) return null;
@@ -30,7 +31,7 @@ export default function Workbench({ scenarios }: { scenarios: readonly DemoScena
   return <main className="shell">
     <div className="ribbon">DEMONSTRATION ONLY · FICTIONAL DATA · NOT A MARKETPLACE OR BROKERAGE SERVICE</div>
     <header className="top">
-      <span className="menu-glyph" aria-hidden="true"><i /><i /><i /></span>
+      <span className="mast-index" aria-hidden="true">PB<br />/</span>
       <div className="brand">
         <span className="mark">PB</span>
         <span className="brand-words"><b>PlotBridge</b><small>RESEARCH &amp; DILIGENCE STUDIO</small></span>
@@ -52,8 +53,8 @@ export default function Workbench({ scenarios }: { scenarios: readonly DemoScena
       <div className="section-heading"><p className="eyebrow">FIELD CONDITIONS</p><span>SELECT A FICTIONAL COUNTY</span></div>
       <div className="scenarios">
         {scenarios.map((item, index) => (
-          <button key={item.id} onClick={() => setSelectedId(item.id)} className={"scenario " + (selectedId === item.id ? "active" : "")}>
-            <span className="scenario-index">0{index + 1}</span>
+          <button key={item.id} onClick={() => setSelectedId(item.id)} aria-pressed={selectedId === item.id} className={"scenario " + (selectedId === item.id ? "active" : "")}>
+            <span className="scenario-index">{String(index + 1).padStart(2, "0")}</span>
             <span className={"signal " + item.style} />
             <span><b>{item.county}</b><small>{item.decision}</small></span>
           </button>
@@ -69,7 +70,7 @@ export default function Workbench({ scenarios }: { scenarios: readonly DemoScena
         </div>
         <p className="note">{scenario.note}</p>
         <div className="gates">
-          {scenario.gates.map((gate) => <article className="gate" key={gate.label}><Pill state={gate.state}>{gate.state}</Pill><b>{gate.label}</b><p>{gate.detail}</p></article>)}
+          {scenario.gates.map((gate) => <article className="gate" key={gate.label}><Pill state={gate.state}>{{ green: "Pass", amber: "Caution", red: "Blocked" }[gate.state]}</Pill><b>{gate.label}</b><p>{gate.detail}</p></article>)}
         </div>
         <div className="metrics">{scenario.metrics.map(([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}</div>
       </div>
@@ -77,19 +78,19 @@ export default function Workbench({ scenarios }: { scenarios: readonly DemoScena
         <p className="eyebrow">PRE-REGISTERED CONTROLS</p>
         <h3>Qualification cannot be talked into existence.</h3>
         <ol><li><i>01</i>Derive a registry roster independent of evidence outcomes.</li><li><i>02</i>Hash-lock roster and outreach protocol.</li><li><i>03</i>Compute confidence from source class and recency.</li><li><i>04</i>Keep unknown and conflicted evidence visible.</li></ol>
-        <button className="button" onClick={() => setTab("controls")}>View control matrix <span>→</span></button>
+        <button className="button" onClick={() => { setTab("controls"); requestAnimationFrame(() => { controlPanelRef.current?.scrollIntoView({ block: "center" }); controlPanelRef.current?.focus(); }); }}>View control matrix <span>→</span></button>
       </aside>
     </section>
 
     <section className="lower">
       <div className="card evidence-card">
         <nav className="tabs">
-          {(["evidence", "controls", "cases"] as const).map((name) => <button key={name} onClick={() => setTab(name)} className={tab === name ? "active" : ""}>{name === "cases" ? "Case safety" : name === "controls" ? "Guard matrix" : "Evidence ledger"}</button>)}
+          {(["evidence", "controls", "cases"] as const).map((name) => <button key={name} onClick={() => setTab(name)} aria-pressed={tab === name} className={tab === name ? "active" : ""}>{name === "cases" ? "Case safety" : name === "controls" ? "Guard matrix" : "Evidence ledger"}</button>)}
         </nav>
         {tab === "evidence" && <div className="ledger">
           {scenario.evidence.map((item) => <article className="row" key={item.title + item.observedAt}><div><b>{item.title}</b><p>{item.source}</p></div><Pill state={item.state}>{item.confidence}</Pill><time>{item.observedAt}</time></article>)}
         </div>}
-        {tab === "controls" && <div className="guard">
+        {tab === "controls" && <div ref={controlPanelRef} id="control-panel" tabIndex={-1} className="guard">
           <div><b>Researcher</b><p>Proposes sourced observations and criteria; cannot approve the same amendment.</p></div>
           <div><b>Independent reviewer</b><p>Records a named approval and rationale for post-outreach criteria changes.</p></div>
           <div><b>Qualification engine</b><p>Evaluates legal, aggregate access, and demand gates against a fixed reference date.</p></div>
@@ -103,7 +104,7 @@ export default function Workbench({ scenarios }: { scenarios: readonly DemoScena
       </div>
       <aside className="card blockers">
         <p className="eyebrow">CURRENT ENGINE BLOCKERS</p>
-        {scenario.blockers.map((blocker) => <article className="blocker" key={blocker.title}><Pill state={blocker.state}>{blocker.state}</Pill><div><b>{blocker.title}</b><p>{blocker.detail}</p></div></article>)}
+        {scenario.blockers.map((blocker) => <article className="blocker" key={blocker.title}><Pill state={blocker.state}>{{ green: "Pass", amber: "Caution", red: "Blocked" }[blocker.state]}</Pill><div><b>{blocker.title}</b><p>{blocker.detail}</p></div></article>)}
         <div className="audit"><span className="dot" />Fictional evidence only · criteria and roster locks are computed in the demo</div>
       </aside>
     </section>
