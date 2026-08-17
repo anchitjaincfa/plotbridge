@@ -35,7 +35,14 @@ async function loadModules() {
   const fixtureOutput = transpile(await read("lib/fixtures.ts"), "fixtures.ts").replace(/from ["']\.\/qualification["']/gu, `from ${JSON.stringify(qualificationUrl)}`);
   return { qualification: await import(qualificationUrl), fixtures: await import(dataModule(fixtureOutput)) };
 }
-function gate(caseRecord, name) { const result = caseRecord.gateResults.find((item) => item.gate === name); if (!result) throw new Error(`Missing ${name} gate`); return result; }
+function gate(gates, name) { const result = gates.find((item) => item.gate === name); if (!result) throw new Error(`Missing ${name} gate`); return result; }
+async function freshlyEvaluate(qualification, set, caseRecord, referenceDate = set.policy.referenceDate) {
+  const roster = set.rosters.find((item) => item.countyId === caseRecord.countyId);
+  const scope = set.scopeVersions.find((item) => item.countyId === caseRecord.countyId);
+  if (!roster || !scope) throw new Error("Case registry context missing");
+  const gates = await qualification.evaluateQualificationGates({ countyId: caseRecord.countyId, roster, scope, evidence: set.evidence, policy: set.policy, referenceDate });
+  return { gates, roster, scope };
+}
 
 for (const required of ["lib/domain.ts", "lib/qualification.ts", "lib/fixtures.ts", "docs/ARCHITECTURE.md"]) check(await exists(join(root, required)), `missing required file: ${required}`);
 if (failures.length === 0) {
@@ -46,11 +53,12 @@ if (failures.length === 0) {
     equal(set.counties.length, 4, "fictional county count");
     check(set.counties.every((county) => county.fictional && county.demoCode.startsWith("F-")), "all demo counties must be fictional");
     check(set.evidence.every((record) => record.source.url.includes("example.test")), "all demo evidence must be source-isolated");
+    const evaluations = await Promise.all(set.cases.map((caseRecord) => freshlyEvaluate(qualification, set, caseRecord)));
 
     // Versioned threshold policy has a reproducible SHA-256 lock and every gate records it.
     const policyHash = await qualification.hashPolicyVersion({ version: set.policy.version, thresholds: set.policy.thresholds, referenceDate: set.policy.referenceDate, effectiveAt: set.policy.effectiveAt });
     equal(policyHash, set.policy.immutableHash, "initial policy hash");
-    check(set.cases.flatMap((item) => item.gateResults).every((item) => item.policyVersionId === set.policy.id), "every gate must stamp policyVersionId");
+    check(evaluations.flatMap((item) => item.gates).every((item) => item.policyVersionId === set.policy.id), "every freshly derived gate must stamp policyVersionId");
     equal(set.policyAmendment.parentId, set.policy.id, "policy amendment parent");
     check(set.policyAmendment.approval?.approverId !== "researcher-fixture", "locked-roster policy amendment requires independent approval");
     await expectThrows(() => qualification.createPolicyAmendment({ previous: set.policy, thresholds: set.policy.thresholds, referenceDate: set.policy.referenceDate, effectiveAt: set.policy.effectiveAt, reason: "bad self approval", requesterId: "same", roster: set.rosters[0], outreachAttempts: set.outreachAttempts, approval: { approverId: "same", rationale: "self", approvedAt: fixtures.DEMO_DATE } }), "policy self approval");
@@ -69,14 +77,15 @@ if (failures.length === 0) {
 
     // Flintmere passes aggregate inventory-weighted access and diversified county demand.
     const flintmere = set.cases[0];
-    equal(qualification.computeCountyVerdict(flintmere.gateResults), "qualified", "Flintmere verdict");
-    equal(gate(flintmere, "access").status, "pass", "Flintmere access");
-    equal(gate(flintmere, "demand").status, "pass", "Flintmere demand");
-    check(gate(flintmere, "access").metrics.confirmedPermittedUnits >= 60, "access must expose absolute permitted units");
-    check(gate(flintmere, "demand").metrics.maxCemeterySupplyConcentration <= 0.4, "demand must enforce supply concentration");
-    const cindernook = set.cases[2];
-    check(gate(cindernook, "access").reasonCodes.includes("ACCESS_UNKNOWN_UNITS_ABOVE_BOUND"), "unknown inventory must retain absolute bound");
-    equal(gate(cindernook, "access").metrics.unknownSensitivity, "critical", "unknown sensitivity band");
+    const flintmereGates = evaluations[0].gates;
+    equal(qualification.computeCountyVerdict(flintmereGates), "qualified", "Flintmere verdict");
+    equal(gate(flintmereGates, "access").status, "pass", "Flintmere access");
+    equal(gate(flintmereGates, "demand").status, "pass", "Flintmere demand");
+    check(gate(flintmereGates, "access").metrics.confirmedPermittedUnits >= 60, "access must expose absolute permitted units");
+    check(gate(flintmereGates, "demand").metrics.maxCemeterySupplyConcentration <= 0.4, "demand must enforce supply concentration");
+    const cindernookGates = evaluations[2].gates;
+    check(gate(cindernookGates, "access").reasonCodes.includes("ACCESS_UNKNOWN_UNITS_ABOVE_BOUND"), "unknown inventory must retain absolute bound");
+    equal(gate(cindernookGates, "access").metrics.unknownSensitivity, "critical", "unknown sensitivity band");
 
     // Cross-county access cannot be silently selected for an otherwise bound roster.
     const crossCountyAccess = { ...set.evidence.find((item) => item.id === "e-holloway-access"), id: "e-holloway-cross-county", countyId: set.cases[1].countyId };
@@ -97,11 +106,17 @@ if (failures.length === 0) {
     const dovetailRoster = set.rosters.find((item) => item.countyId === dovetail.countyId);
     const dovetailScope = set.scopeVersions.find((item) => item.countyId === dovetail.countyId);
     if (!dovetailRoster || !dovetailScope) throw new Error("Dovetail fixture missing");
+    const dovetailBaseline = evaluations[3].gates;
+    check(dovetailBaseline.every((item) => item.status === "pass"), "Dovetail must begin all-green before temporal expiry");
     const expiryOne = await qualification.evaluateCaseAtReferenceDate({ caseRecord: dovetail, roster: dovetailRoster, scope: dovetailScope, evidence: set.evidence, policy: set.policy, referenceDate: "2027-03-01" });
     const expiryTwo = await qualification.evaluateCaseAtReferenceDate({ caseRecord: dovetail, roster: dovetailRoster, scope: dovetailScope, evidence: set.evidence, policy: set.policy, referenceDate: "2027-03-01" });
     equal(expiryOne.stage, dovetail.stage, "expiry must preserve stage");
     equal(qualification.stableSerialize(expiryOne), qualification.stableSerialize(expiryTwo), "expiry re-evaluation idempotence");
     check(expiryOne.blockers.length > 0 && expiryOne.verdict === "blocked", "expiry must create blockers without advancing the case");
+    equal(gate(expiryOne.gateResults, "legal").status, "pass", "Dovetail legal remains green at access expiry");
+    equal(gate(expiryOne.gateResults, "demand").status, "pass", "Dovetail demand remains green at access expiry");
+    equal(gate(expiryOne.gateResults, "access").status, "block", "Dovetail access expires into block");
+    check(gate(expiryOne.gateResults, "access").reasonCodes.includes("ACCESS_INVENTORY_MISSING"), "Dovetail expiry must be an access-specific blocker");
 
     // User-facing files remain outside prohibited product boundaries.
     const uiFiles = [...(await collectFiles("app")), ...(await collectFiles("components"))].filter((path) => /\.(tsx|jsx|html)$/u.test(path));
